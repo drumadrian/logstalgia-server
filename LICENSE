@@ -19,3 +19,28 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+===============================================================================
+THIRD-PARTY SOFTWARE & LICENSE ATTRIBUTION
+===============================================================================
+
+This project orchestrates and integrates with external open-source software as
+separate processes. Those components remain governed by their own licenses:
+
+1. Logstalgia (https://github.com/acaudwell/Logstalgia)
+   Copyright (C) 2008-2023 Andrew Caudwell (acaudwell@gmail.com)
+   License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+   - Logstalgia is built and invoked as a standalone binary.
+   - Any optional source modifications created for benchmarking or integration
+     are stored as isolated patch files under `native/patches/` with upstream
+     copyright and GPLv3 license notices preserved intact. Distribution of
+     modified Logstalgia binaries must comply with GPL-3.0 source availability
+     requirements.
+
+2. Logstalgia Core (https://github.com/acaudwell/Core)
+   Copyright (C) Andrew Caudwell, Johannes Schindelin, and contributors
+   License: Mixed 3-clause BSD and GPL-3.0-or-later (see upstream COPYING/headers)
+
+3. FFmpeg (https://ffmpeg.org/)
+   License: LGPL-2.1-or-later / GPL-2.0-or-later (when built with libx264)
+   - Invoked as an external process for video encoding and HLS packaging.
