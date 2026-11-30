@@ -70,7 +70,14 @@ Key architectural invariants:
 - **Region:** `us-east-1`
 - **ARN:** `arn:aws:kinesis:us-east-1:101845606311:stream/logstalgia`
 - **Capacity Mode:** `PROVISIONED` (`1` open shard, `24`-hour retention, max record size `1024 KiB`)
-- **Isolation:** Completely isolated from `afterburner-cloudfront-rt-logs` and all unrelated course or research infrastructure. Local development and CI unit/integration suites run strictly against `src/kinesis/mock-stream.ts` (zero synthetic benchmark writes against AWS).
+- **Isolation:** The EC2 server IAM role (`logstalgia-server-ec2-role`) has read-only access strictly to `stream/logstalgia` and zero access to unrelated infrastructure. Local development and CI unit/integration suites run strictly against `src/kinesis/mock-stream.ts` (zero synthetic benchmark writes against AWS).
+
+### Optional Read-Only CloudFront Live Mirror Forwarder (`deploy/aws/lambda-forwarder/`)
+To mirror live visits from `https://afterburner.adriandrummond.com` into `stream/logstalgia` without modifying CloudFront distribution `EO98WBGQD5LJ8`, real-time log config `afterburner-rt-logs-100pct`, `study.adriandrummond.com`, or any existing IAM roles:
+- **Zero-Dependency Lambda (`logstalgia-cloudfront-forwarder`):** `nodejs22.x`, `arm64`, `128 MB` RAM, `10 s` timeout, standard non-VPC (inside AWS Lambda free tier at project volume).
+- **Byte-for-Byte Passthrough:** Consumes `afterburner-cloudfront-rt-logs` via a standard Kinesis Event Source Mapping (`StartingPosition=LATEST`, `BatchSize=100`, `MaximumBatchingWindowInSeconds=0`, `BisectBatchOnFunctionError=true`, `MaximumRetryAttempts=2`, `MaximumRecordAgeInSeconds=120`) and calls `PutRecords` onto `logstalgia` preserving raw decoded `Buffer` bytes and `PartitionKey` verbatim with bounded partial-failure retry.
+- **Least-Privilege Dedicated Role (`LogstalgiaKinesisForwarderRole`):** Read-only on `stream/afterburner-cloudfront-rt-logs`, write-only (`PutRecord`/`PutRecords`) on `stream/logstalgia`, and CloudWatch Logs write scoped to `/aws/lambda/logstalgia-cloudfront-forwarder` (7-day retention).
+- **Verified 22-Column Wire Schema:** `src/schema/parsers.ts` (`AFTERBURNER_CLOUDFRONT_TSV_FIELDS`, both auto-detected and explicitly wired via `CLOUDFRONT_TSV_FIELDS`) matches the exact 22-column order of `afterburner-rt-logs-100pct`. Because that CloudFront config omits `c-ip`, the parser synthesizes a clean `<c-country>.AS<asn>.<x-edge-location>` source label (e.g., `US.AS11809.PHL51-P1`) so Logstalgia visualizes distinct networks and CloudFront edge PoPs on the left rail.
 
 ### Canonical Event Normalization
 Because upstream producers writing to the `logstalgia` Kinesis stream may emit JSON objects, CloudFront Real-Time Log TSV rows, or NCSA Common/Combined Log Format lines (and may batch multiple newline-delimited log lines inside a single Kinesis record), `src/schema/parsers.ts` normalizes all inputs into a strongly typed `CanonicalHttpEvent`:

@@ -148,3 +148,26 @@ Ensure `/etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh` (or `--deploy-hoo
 | Video FPS drops below 30 fps under high traffic bursts | `top -b -n 1 \| head -n 20` and `curl -s http://127.0.0.1:3080/metrics` | Switch `CAPTURE_MODE=xvfb-x11grab` in `/etc/logstalgia-server/env` or rebalance `LP_NUM_THREADS` vs. `FFMPEG_THREADS` (e.g., `2` + `2` on 4 vCPU `c7i.xlarge`). |
 | Checkpoints lock error (`CheckpointLockError`) after hard power-off | `ls -la /var/lib/logstalgia-server/` | `FileCheckpointStore` automatically clears dead-PID lockfiles; confirm no duplicate `node` process holds the lock (`pgrep -af dist/server/index.js`). |
 | Certbot HTTP-01 challenge fails | `dig +short logstalgia.adriandrummond.com` & `sudo nginx -t` | Verify DNS `A` record points to the EC2 Elastic IP, Security Group allows TCP `80`, and `/var/www/certbot` is served by Stage 1 Nginx bootstrap config. |
+
+---
+
+## 8. CloudFront Real-Time Log Mirror Lambda (`logstalgia-cloudfront-forwarder`)
+
+Live traffic to `https://afterburner.adriandrummond.com` is mirrored read-only from `afterburner-cloudfront-rt-logs` into `logstalgia` via the standalone Lambda forwarder (`deploy/aws/lambda-forwarder/`, Event Source Mapping `StartingPosition=LATEST`). Pausing or deleting the forwarder never affects CloudFront distribution `EO98WBGQD5LJ8`, `afterburner-cloudfront-rt-logs`, or `logstalgia`.
+
+```bash
+# Inspect current Event Source Mapping state (Enabled / Disabled) & LastProcessingResult
+./deploy/aws/lambda-forwarder/pause-forwarder.sh --status
+
+# Pause mirroring cleanly in one reversible command (--no-enabled on ESM)
+./deploy/aws/lambda-forwarder/pause-forwarder.sh
+
+# Resume mirroring (--enabled on ESM)
+./deploy/aws/lambda-forwarder/pause-forwarder.sh --resume
+
+# Tail recent Lambda forwarder logs (7-day CloudWatch retention)
+aws logs tail /aws/lambda/logstalgia-cloudfront-forwarder --region us-east-1 --since 15m
+
+# Full teardown of ESM, Lambda function, LogstalgiaKinesisForwarderRole, and log group
+./deploy/aws/lambda-forwarder/pause-forwarder.sh --delete
+```

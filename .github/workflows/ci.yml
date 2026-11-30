@@ -46,8 +46,10 @@ jobs:
           scripts/experiment-linux-capture.sh
           scripts/run-pipeline-local.sh
           deploy/aws/provision-ec2-template.sh
+          deploy/aws/lambda-forwarder/deploy-forwarder.sh
+          deploy/aws/lambda-forwarder/pause-forwarder.sh
           deploy/systemd/logstalgia-install.sh
 
       - name: Verify AWS IAM JSON templates
         run: >
-          python3 -c "import json, glob; [json.load(open(p)) for p in glob.glob('deploy/aws/*.json')]; print('IAM JSON templates valid')"
+          python3 -c "import json, glob; files = glob.glob('deploy/aws/**/*.json', recursive=True); assert files; [json.load(open(p)) for p in files]; print(f'{len(files)} IAM JSON templates valid')"

@@ -22,6 +22,7 @@ Environment=USE_MOCK_KINESIS=false
 Environment=AWS_REGION=us-east-1
 Environment=KINESIS_STREAM_NAME=logstalgia
 Environment=INGEST_RECORD_FORMAT=auto
+Environment=CLOUDFRONT_TSV_FIELDS=timestamp,time-to-first-byte,sc-status,sc-bytes,cs-method,cs-protocol,cs-uri-stem,cs-bytes,x-edge-location,x-edge-request-id,x-host-header,time-taken,cs-protocol-version,x-edge-response-result-type,ssl-protocol,x-edge-result-type,sc-content-type,x-edge-detailed-result-type,c-country,origin-fbl,origin-lbl,asn
 Environment=INITIAL_POSITION=LATEST
 Environment=POLL_INTERVAL_MS=500
 Environment=SHARD_DISCOVERY_INTERVAL_MS=30000

@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { KinesisRecordEnvelope } from '../../src/schema/canonical-event.js';
 import {
+  AFTERBURNER_CLOUDFRONT_TSV_FIELDS,
   DEFAULT_CLOUDFRONT_TSV_FIELDS,
   detectLineFormat,
   parseKinesisRecord,
   parseNcsaTimestampMs,
 } from '../../src/schema/parsers.js';
+import { formatLogstalgiaLine } from '../../src/schema/sanitizer.js';
 
 function makeEnvelope(
   rawData: string | Uint8Array,
@@ -191,6 +193,74 @@ describe('parseKinesisRecord', () => {
     assert.equal(second.durationMs, 8);
     assert.ok(second.eventId.startsWith('kin:'));
     assert.notEqual(first.eventId, second.eventId);
+  });
+
+  it('parses live 22-column afterburner-rt-logs-100pct CloudFront TSV records (auto-detected and explicit)', () => {
+    // Exact 22-column wire order verified from `afterburner-rt-logs-100pct`
+    const liveRow = [
+      '1796080800.425', // timestamp
+      '0.018', // time-to-first-byte
+      '200', // sc-status
+      '14280', // sc-bytes
+      'GET', // cs-method
+      'https', // cs-protocol
+      '/api/v1/flights', // cs-uri-stem
+      '512', // cs-bytes
+      'MIA3-P1', // x-edge-location
+      'AbCdEfGh1234567890==', // x-edge-request-id
+      'afterburner.adriandrummond.com', // x-host-header
+      '0.032', // time-taken
+      'HTTP/2.0', // cs-protocol-version
+      'Hit', // x-edge-response-result-type
+      'TLSv1.3', // ssl-protocol
+      'Hit', // x-edge-result-type
+      'text/html', // sc-content-type
+      'Hit', // x-edge-detailed-result-type
+      'US', // c-country
+      '0.005', // origin-fbl
+      '0.012', // origin-lbl
+      '14956', // asn
+    ].join('\t');
+
+    const autoRes = parseKinesisRecord(makeEnvelope(Buffer.from(`${liveRow}\n`, 'utf8')), {
+      format: 'auto',
+    });
+    const explicitRes = parseKinesisRecord(makeEnvelope(Buffer.from(`${liveRow}\n`, 'utf8')), {
+      format: 'cloudfront-tsv',
+      cloudFrontFields: AFTERBURNER_CLOUDFRONT_TSV_FIELDS,
+    });
+
+    for (const res of [autoRes, explicitRes]) {
+      assert.equal(res.formatDetected, 'cloudfront-tsv');
+      assert.equal(res.errors.length, 0);
+      assert.equal(res.events.length, 1);
+
+      const ev = res.events[0];
+      assert.ok(ev !== undefined);
+      assert.equal(ev.eventTimestampMs, 1_796_080_800_425);
+      assert.equal(ev.statusCode, 200);
+      assert.equal(ev.responseBytes, 14280);
+      assert.equal(ev.httpMethod, 'GET');
+      assert.equal(ev.urlPath, '/api/v1/flights');
+      assert.equal(ev.httpHost, 'afterburner.adriandrummond.com');
+      assert.equal(ev.destinationHostname, 'afterburner.adriandrummond.com');
+      assert.equal(ev.durationMs, 32);
+      assert.equal(ev.clientIp, null);
+      assert.equal(ev.clientHostname, 'US.AS14956.MIA3-P1');
+      assert.equal(ev.extraMetadata['x-edge-location'], 'MIA3-P1');
+      assert.equal(ev.extraMetadata['x-edge-result-type'], 'Hit');
+      assert.equal(ev.extraMetadata['ssl-protocol'], 'TLSv1.3');
+      assert.equal(ev.extraMetadata['c-country'], 'US');
+      assert.equal(ev.extraMetadata['asn'], '14956');
+
+      const logstalgiaLine = formatLogstalgiaLine(ev, { privacyMasking: 'none' });
+      const cols = logstalgiaLine.split('|');
+      assert.equal(cols[1], 'US.AS14956.MIA3-P1');
+      assert.equal(cols[2], '/api/v1/flights');
+      assert.equal(cols[3], '200');
+      assert.equal(cols[4], '14280');
+      assert.equal(cols[9], 'afterburner.adriandrummond.com');
+    }
   });
 
   it('parses NCSA Combined Log Format with client hostnames, IPs, and virtual hosts', () => {

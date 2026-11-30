@@ -1,0 +1,39 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadAfterburnerCloudFrontRealTimeLogsOnly",
+      "Effect": "Allow",
+      "Action": [
+        "kinesis:DescribeStream",
+        "kinesis:DescribeStreamSummary",
+        "kinesis:GetRecords",
+        "kinesis:GetShardIterator",
+        "kinesis:ListShards"
+      ],
+      "Resource": "arn:aws:kinesis:us-east-1:101845606311:stream/afterburner-cloudfront-rt-logs"
+    },
+    {
+      "Sid": "WriteLogstalgiaStreamOnly",
+      "Effect": "Allow",
+      "Action": [
+        "kinesis:PutRecord",
+        "kinesis:PutRecords"
+      ],
+      "Resource": "arn:aws:kinesis:us-east-1:101845606311:stream/logstalgia"
+    },
+    {
+      "Sid": "WriteForwarderCloudWatchLogsOnly",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": [
+        "arn:aws:logs:us-east-1:101845606311:log-group:/aws/lambda/logstalgia-cloudfront-forwarder",
+        "arn:aws:logs:us-east-1:101845606311:log-group:/aws/lambda/logstalgia-cloudfront-forwarder:*"
+      ]
+    }
+  ]
+}

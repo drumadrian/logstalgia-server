@@ -62,6 +62,75 @@ export const DEFAULT_CLOUDFRONT_TSV_FIELDS: readonly string[] = Object.freeze([
   'cs-uri-query',
 ]);
 
+/**
+ * Verified 22-column wire field order for CloudFront real-time log configuration
+ * `afterburner-rt-logs-100pct` (intentionally omits `c-ip` and provides
+ * `x-edge-location`, `c-country`, `asn`, `x-host-header`, and edge cache/origin metrics).
+ */
+export const AFTERBURNER_CLOUDFRONT_TSV_FIELDS: readonly string[] = Object.freeze([
+  'timestamp',
+  'time-to-first-byte',
+  'sc-status',
+  'sc-bytes',
+  'cs-method',
+  'cs-protocol',
+  'cs-uri-stem',
+  'cs-bytes',
+  'x-edge-location',
+  'x-edge-request-id',
+  'x-host-header',
+  'time-taken',
+  'cs-protocol-version',
+  'x-edge-response-result-type',
+  'ssl-protocol',
+  'x-edge-result-type',
+  'sc-content-type',
+  'x-edge-detailed-result-type',
+  'c-country',
+  'origin-fbl',
+  'origin-lbl',
+  'asn',
+]);
+
+function resolveCloudFrontFieldSchema(
+  columns: readonly string[],
+  explicitFields: readonly string[] | null | undefined,
+): readonly string[] {
+  if (explicitFields !== null && explicitFields !== undefined && explicitFields.length > 0) {
+    return explicitFields;
+  }
+
+  // Auto-detect the verified 22-column `afterburner-rt-logs-100pct` layout when
+  // column 1 is `time-to-first-byte` (non-IP) and column 2 is HTTP `sc-status`.
+  if (
+    columns.length === AFTERBURNER_CLOUDFRONT_TSV_FIELDS.length &&
+    isIP((columns[1] ?? '').trim()) === 0 &&
+    parseStatusCode(columns[2]) !== null
+  ) {
+    return AFTERBURNER_CLOUDFRONT_TSV_FIELDS;
+  }
+
+  return DEFAULT_CLOUDFRONT_TSV_FIELDS;
+}
+
+function deriveCloudFrontOriginLabel(mapped: Readonly<Record<string, string>>): string | null {
+  const country = normalizeNullableString(mapped['c-country']);
+  const asn = normalizeNullableString(mapped['asn']);
+  const edge = normalizeNullableString(mapped['x-edge-location']);
+
+  const parts: string[] = [];
+  if (country !== null) {
+    parts.push(country);
+  }
+  if (asn !== null) {
+    parts.push(/^AS/i.test(asn) ? asn.toUpperCase() : `AS${asn}`);
+  }
+  if (edge !== null) {
+    parts.push(edge);
+  }
+  return parts.length > 0 ? parts.join('.') : null;
+}
+
 const NCSA_MONTHS: Readonly<Record<string, number>> = Object.freeze({
   Jan: 0,
   Feb: 1,
@@ -484,13 +553,14 @@ function parseCloudFrontTsvLine(
   ingestTimestampMs: number,
   stripQuery: boolean,
   privacyMasking: PrivacyMaskingMode,
-  fieldSchema: readonly string[],
+  explicitFields: readonly string[] | null | undefined,
 ): CanonicalHttpEvent {
   const columns = line.split('\t');
   if (columns.length < 4) {
     throw new Error(`expected at least 4 tab-delimited columns, found ${columns.length}`);
   }
 
+  const fieldSchema = resolveCloudFrontFieldSchema(columns, explicitFields);
   const mapped: Record<string, string> = {};
   const count = Math.min(columns.length, fieldSchema.length);
   for (let i = 0; i < count; i += 1) {
@@ -520,6 +590,8 @@ function parseCloudFrontTsvLine(
   const rawReferer = normalizeNullableString(mapped['cs-referer']);
   const httpHost =
     normalizeNullableString(mapped['x-host-header']) ?? normalizeNullableString(mapped['cs-host']);
+  const clientIp = normalizeNullableString(mapped['c-ip']);
+  const clientHostname = clientIp === null ? deriveCloudFrontOriginLabel(mapped) : null;
 
   const extraRaw: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(mapped)) {
@@ -530,7 +602,14 @@ function parseCloudFrontTsvLine(
       k === 'time-to-first-byte' ||
       k === 'cs-bytes' ||
       k === 'x-edge-result-type' ||
-      k === 'x-edge-response-result-type'
+      k === 'x-edge-response-result-type' ||
+      k === 'x-edge-detailed-result-type' ||
+      k === 'ssl-protocol' ||
+      k === 'sc-content-type' ||
+      k === 'c-country' ||
+      k === 'origin-fbl' ||
+      k === 'origin-lbl' ||
+      k === 'asn'
     ) {
       const normalized = normalizeNullableString(v);
       if (normalized !== null) {
@@ -549,8 +628,8 @@ function parseCloudFrontTsvLine(
     eventTimestampMs: parsedTs ?? envelope.approximateArrivalTimestampMs ?? ingestTimestampMs,
     kinesisArrivalTimestampMs: envelope.approximateArrivalTimestampMs,
     ingestTimestampMs,
-    clientIp: normalizeNullableString(mapped['c-ip']),
-    clientHostname: null,
+    clientIp,
+    clientHostname,
     destinationHostname: normalizeNullableString(mapped['cs-host']) ?? httpHost,
     httpHost,
     httpMethod: normalizeNullableString(mapped['cs-method'])?.toUpperCase() ?? null,
@@ -653,7 +732,7 @@ export function parseKinesisRecord(
   const payload = decodePayload(envelope.rawData);
   const ingestTimestampMs = envelope.ingestTimestampMs ?? Date.now();
   const lines = payload.split(/\r?\n/);
-  const cloudFrontFields = options.cloudFrontFields ?? DEFAULT_CLOUDFRONT_TSV_FIELDS;
+  const cloudFrontFields = options.cloudFrontFields ?? null;
   const privacyMasking: PrivacyMaskingMode = options.sanitizer?.privacyMasking ?? 'none';
   const stripQuery = options.sanitizer?.stripQuery ?? privacyMasking === 'strict';
 
