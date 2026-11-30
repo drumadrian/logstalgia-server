@@ -23,8 +23,27 @@ describe('loadConfig', () => {
     assert.equal(cfg.logstalgiaWidth, 1280);
     assert.equal(cfg.logstalgiaHeight, 720);
     assert.equal(cfg.logstalgiaFps, 30);
+    assert.equal(cfg.captureMode, 'ppm-direct');
+    assert.equal(cfg.x11Display, null);
+    assert.equal(cfg.lpNumThreads, null);
+    assert.equal(cfg.ffmpegThreads, null);
     assert.equal(cfg.hlsSegmentSeconds, 1);
     assert.equal(cfg.hlsPlaylistSegments, 65);
+  });
+
+  it('supports KINESIS_STREAM_NAME alias, CAPTURE_MODE, DISPLAY, LP_NUM_THREADS, and FFMPEG_THREADS', () => {
+    const cfg = loadConfig({
+      KINESIS_STREAM_NAME: 'logstalgia-ec2',
+      CAPTURE_MODE: 'xvfb-x11grab',
+      DISPLAY: ':99',
+      LP_NUM_THREADS: '2',
+      FFMPEG_THREADS: '2',
+    });
+    assert.equal(cfg.streamName, 'logstalgia-ec2');
+    assert.equal(cfg.captureMode, 'xvfb-x11grab');
+    assert.equal(cfg.x11Display, ':99');
+    assert.equal(cfg.lpNumThreads, 2);
+    assert.equal(cfg.ffmpegThreads, 2);
   });
 
   it('defaults to subnet IP masking and query stripping when PRIVACY_MASKING=strict is explicitly enabled', () => {

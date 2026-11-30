@@ -1,0 +1,65 @@
+[Unit]
+Description=Logstalgia Server — Real-Time AWS Kinesis Ingestion, Renderer Bridge & Telemetry HTTP/SSE
+After=network-online.target logstalgia-xvfb.service
+Wants=network-online.target
+Requires=logstalgia-xvfb.service
+
+[Service]
+Type=simple
+User=logstalgia
+Group=logstalgia
+WorkingDirectory=/opt/logstalgia-server
+
+# Share the private /tmp/.X11-unix/X99 namespace with logstalgia-xvfb.service
+JoinsNamespaceOf=logstalgia-xvfb.service
+
+# Production defaults (override cleanly in /etc/logstalgia-server/env for Phase 6 benchmarks)
+Environment=NODE_ENV=production
+Environment=LOG_LEVEL=info
+Environment=HOSTNAME=logstalgia.adriandrummond.com
+Environment=HTTP_HOST=127.0.0.1
+Environment=HTTP_PORT=3080
+Environment=USE_MOCK_KINESIS=false
+Environment=AWS_REGION=us-east-1
+Environment=KINESIS_STREAM_NAME=logstalgia
+Environment=INGEST_RECORD_FORMAT=auto
+Environment=INITIAL_POSITION=LATEST
+Environment=POLL_INTERVAL_MS=500
+Environment=SHARD_DISCOVERY_INTERVAL_MS=30000
+Environment=WINDOW_DURATION_MS=60000
+Environment=REORDER_WATERMARK_MS=500
+Environment=PRIVACY_MASKING=none
+Environment=IP_PRIVACY_MODE=full
+Environment=SANITIZE_STRIP_QUERY=false
+Environment=DISPLAY=:99
+Environment=LIBGL_ALWAYS_SOFTWARE=1
+Environment=CAPTURE_MODE=ppm-direct
+Environment=LP_NUM_THREADS=2
+Environment=FFMPEG_THREADS=2
+Environment=LOGSTALGIA_BIN=/opt/logstalgia-server/native/build/baseline/bin/logstalgia
+Environment=LOGSTALGIA_WIDTH=1280
+Environment=LOGSTALGIA_HEIGHT=720
+Environment=LOGSTALGIA_FPS=30
+Environment=CHECKPOINT_PATH=/var/lib/logstalgia-server/kinesis-checkpoints.json
+Environment=HLS_OUTPUT_DIR=/dev/shm/logstalgia-hls
+Environment=HLS_SEGMENT_SECONDS=1
+Environment=HLS_PLAYLIST_SEGMENTS=65
+EnvironmentFile=-/etc/logstalgia-server/env
+
+ExecStartPre=/usr/bin/install -d -m 0755 /dev/shm/logstalgia-hls
+ExecStart=/usr/bin/node /opt/logstalgia-server/dist/server/index.js
+
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+
+# Resource & security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/logstalgia-server /dev/shm/logstalgia-hls /var/log/logstalgia-server
+MemoryMax=4G
+
+[Install]
+WantedBy=multi-user.target

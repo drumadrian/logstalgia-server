@@ -118,7 +118,7 @@ You can also run the standalone Phase 2 Experiment A capture benchmark:
 | **Phase 2** | Native Logstalgia reproducible builder (`v1.1.5`), synthetic traffic generator, 60s active/idle Experiment A (`--output-ppm-stream` + `-re` pacing) & `ffprobe` CMAF/HLS verification | **Complete** (Linux `Xvfb` Exp. B deferred to Phase 5 EC2) |
 | **Phase 3** | Kinesis shard manager, atomic checkpoint store, consumer + deterministic mock stream, 60s rolling-window algorithms (`TimeBucketRing`, `MinHeap`, `NaiveArray`), zero-masking classroom visibility default, and verified `logstalgia` stream ARN | **Complete** |
 | **Phase 4** | Managed Logstalgia/FFmpeg CMAF-HLS bridge with bounded overload shedding, 4-probe `/healthz`, `/metrics`, SSE telemetry, responsive dark-theme SPA with local `hls.js` + 60s DVR replay, local end-to-end active+60s idle verification, and README media showcase | **Complete** |
-| **Phase 5** | Approval-gated AWS EC2 deployment, least-privilege IAM (IMDSv2), systemd hardening, Nginx, Route 53, Certbot HTTPS | Planned |
+| **Phase 5** | Approval-gated AWS EC2 deployment (`c7i.xlarge`), least-privilege IAM (IMDSv2), two-stage Nginx + Certbot HTTPS, hardened systemd units, Linux Experiment A vs. B | **Step 1 Complete** (Deployment assets validated; Step 2 awaiting AWS approval) |
 | **Phase 6** | MA 553 HPC profiling & multi-trial benchmarks (10–10,000 req/s), compiler flags (`-O2`, `-O3 -march=native`, LTO, PGO), threading & Amdahl's Law analysis | Planned |
 | **Phase 7** | 20-section MA 553 LaTeX research report (`report/main.tex`), figures, tables, and open-source reproducibility audit | Planned |
 
@@ -128,6 +128,9 @@ You can also run the standalone Phase 2 Experiment A capture benchmark:
 
 - [System Architecture](docs/architecture.md) — 4-layer design, dedicated Kinesis stream details, event ordering, late-arrival & backpressure policy, traffic visibility & security controls, and isolation contract.
 - [Upstream Logstalgia Research](docs/logstalgia-research.md) — Source-verified analysis of `acaudwell/Logstalgia` v1.1.5 (`823a1a4`) and `acaudwell/Core` (`f7fa400`), license obligations, custom format regex, non-blocking `stdin`, and Phase 2 Experiment A empirical results.
+- [EC2 Deployment Guide](docs/deployment-ec2.md) — Reproducible Ubuntu 24.04 LTS deployment walkthrough, quantitative EC2 sizing comparison (`c7i.large` through `c7g.xlarge`), two-stage Nginx/Certbot TLS setup, and Linux headless benchmarking.
+- [Operations Runbook](docs/operations-runbook.md) — systemd lifecycle, `journalctl` diagnostics, `/etc/logstalgia-server/env` thread partitioning, updates/rollbacks, SSH `/32` CIDR updates, and troubleshooting.
+- [Security & Cost Analysis](docs/security-and-cost.md) — Threat model, classroom zero-masking vs. opt-in strict redaction, IMDSv2 & loopback audit checks, and itemized AWS hourly/monthly cost table.
 
 ---
 

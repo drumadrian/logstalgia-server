@@ -102,6 +102,24 @@ describe('LogstalgiaBridge', () => {
       ffArgs.includes('independent_segments+delete_segments+program_date_time+temp_file'),
     );
     assert.ok(ffArgs.includes('/dev/shm/logstalgia-hls/stream.m3u8'));
+
+    // Verify Linux Experiment B (xvfb-x11grab) + explicit FFMPEG_THREADS hook
+    const lsX11Args = buildLogstalgiaArgs(1280, 720, 30, 'xvfb-x11grab');
+    assert.equal(lsX11Args.includes('--output-ppm-stream'), false);
+    assert.ok(lsX11Args.includes('-x'));
+
+    const ffX11Args = buildFfmpegHlsArgs(30, '/dev/shm/logstalgia-hls', 1, 65, {
+      width: 1280,
+      height: 720,
+      captureMode: 'xvfb-x11grab',
+      x11Display: ':99',
+      ffmpegThreads: 2,
+    });
+    assert.ok(ffX11Args.includes('x11grab'));
+    assert.ok(ffX11Args.includes(':99.0'));
+    assert.ok(ffX11Args.includes('-threads'));
+    assert.ok(ffX11Args.includes('2'));
+    assert.equal(ffX11Args.includes('-re'), false);
   });
 
   it('enforces bounded non-blocking stdin queuing, sheds excess visual lines under backpressure, and resumes on drain', async () => {

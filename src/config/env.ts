@@ -2,6 +2,7 @@ export type IngestRecordFormat = 'auto' | 'json' | 'cloudfront-tsv' | 'clf-combi
 export type KinesisInitialPosition = 'TRIM_HORIZON' | 'LATEST' | 'AT_TIMESTAMP';
 export type PrivacyMaskingMode = 'none' | 'strict';
 export type IpPrivacyMode = 'full' | 'subnet' | 'hmac-pseudonym';
+export type CaptureMode = 'ppm-direct' | 'ppm-xvfb-run' | 'xvfb-x11grab';
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export interface AppConfig {
@@ -29,6 +30,10 @@ export interface AppConfig {
   readonly logstalgiaWidth: number;
   readonly logstalgiaHeight: number;
   readonly logstalgiaFps: number;
+  readonly captureMode: CaptureMode;
+  readonly x11Display: string | null;
+  readonly lpNumThreads: number | null;
+  readonly ffmpegThreads: number | null;
   readonly hlsOutputDir: string;
   readonly hlsSegmentSeconds: number;
   readonly hlsPlaylistSegments: number;
@@ -57,6 +62,7 @@ const VALID_INITIAL_POSITIONS: readonly KinesisInitialPosition[] = [
 ];
 const VALID_PRIVACY_MASKING_MODES: readonly PrivacyMaskingMode[] = ['none', 'strict'];
 const VALID_IP_PRIVACY_MODES: readonly IpPrivacyMode[] = ['full', 'subnet', 'hmac-pseudonym'];
+const VALID_CAPTURE_MODES: readonly CaptureMode[] = ['ppm-direct', 'ppm-xvfb-run', 'xvfb-x11grab'];
 const VALID_LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
 
 function readString(
@@ -122,6 +128,19 @@ function readInt(
   return parsed;
 }
 
+function readOptionalInt(
+  env: Readonly<Record<string, string | undefined>>,
+  key: string,
+  min: number,
+  max: number,
+): number | null {
+  const raw = env[key];
+  if (raw === undefined || raw.trim() === '') {
+    return null;
+  }
+  return readInt(env, key, min, min, max);
+}
+
 function readEnum<T extends string>(
   env: Readonly<Record<string, string | undefined>>,
   key: string,
@@ -177,7 +196,8 @@ export function loadConfig(
     }
   }
 
-  const streamName = readString(env, 'STREAM_NAME', 'logstalgia');
+  const streamName =
+    readOptionalString(env, 'KINESIS_STREAM_NAME') ?? readString(env, 'STREAM_NAME', 'logstalgia');
   if (!/^[a-zA-Z0-9_.-]{1,128}$/.test(streamName)) {
     throw new ConfigError('STREAM_NAME', `invalid Kinesis stream name "${streamName}"`);
   }
@@ -186,6 +206,14 @@ export function loadConfig(
   if (!/^[a-z]{2}-[a-z-]+-\d+$/.test(awsRegion)) {
     throw new ConfigError('AWS_REGION', `invalid AWS region format "${awsRegion}"`);
   }
+
+  const legacyXvfb = readBoolean(env, 'USE_XVFB_RUN', false);
+  const captureMode = readEnum(
+    env,
+    'CAPTURE_MODE',
+    VALID_CAPTURE_MODES,
+    legacyXvfb ? 'ppm-xvfb-run' : 'ppm-direct',
+  );
 
   return Object.freeze({
     nodeEnv: readString(env, 'NODE_ENV', 'development'),
@@ -213,6 +241,10 @@ export function loadConfig(
     logstalgiaWidth: readInt(env, 'LOGSTALGIA_WIDTH', 1280, 320, 3840),
     logstalgiaHeight: readInt(env, 'LOGSTALGIA_HEIGHT', 720, 240, 2160),
     logstalgiaFps: readInt(env, 'LOGSTALGIA_FPS', 30, 10, 60),
+    captureMode,
+    x11Display: readOptionalString(env, 'DISPLAY'),
+    lpNumThreads: readOptionalInt(env, 'LP_NUM_THREADS', 1, 64),
+    ffmpegThreads: readOptionalInt(env, 'FFMPEG_THREADS', 1, 64),
     hlsOutputDir: readString(env, 'HLS_OUTPUT_DIR', '/dev/shm/logstalgia-hls'),
     hlsSegmentSeconds: readInt(env, 'HLS_SEGMENT_SECONDS', 1, 1, 10),
     hlsPlaylistSegments: readInt(env, 'HLS_PLAYLIST_SEGMENTS', 65, 5, 300),

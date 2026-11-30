@@ -154,7 +154,11 @@ export class LogstalgiaServerApp {
       hlsOutputDir: this.config.hlsOutputDir,
       hlsSegmentSeconds: this.config.hlsSegmentSeconds,
       hlsPlaylistSegments: this.config.hlsPlaylistSegments,
-      useXvfbRun: options.useXvfbRun ?? false,
+      captureMode:
+        options.useXvfbRun === true ? 'ppm-xvfb-run' : this.config.captureMode,
+      x11Display: this.config.x11Display,
+      lpNumThreads: this.config.lpNumThreads,
+      ffmpegThreads: this.config.ffmpegThreads,
       onLog: this.onLog,
     });
 

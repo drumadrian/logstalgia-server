@@ -1,0 +1,23 @@
+[Unit]
+Description=Logstalgia Server Virtual Framebuffer (Xvfb :99, 1280x720x24)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=logstalgia
+Group=logstalgia
+ExecStart=/usr/bin/Xvfb :99 -screen 0 1280x720x24 -ac -nolisten tcp -noreset
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+
+# Sandboxing (PrivateTmp=true is shared with logstalgia-ingest.service via JoinsNamespaceOf=)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

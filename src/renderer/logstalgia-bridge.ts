@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import type { CaptureMode } from '../config/env.js';
 
 export interface RendererTelemetrySnapshot {
   readonly running: boolean;
@@ -31,8 +32,17 @@ export interface LogstalgiaBridgeOptions {
   readonly hlsSegmentSeconds: number;
   readonly hlsPlaylistSegments: number;
   /**
-   * Wrap Logstalgia with `xvfb-run` + Mesa `llvmpipe` (Linux headless EC2).
-   * Default: false (native OpenGL on macOS or pre-started Xvfb).
+   * Capture pipeline mode:
+   * - `ppm-direct`: Logstalgia `--output-ppm-stream -` piped into FFmpeg `-re` (macOS or pre-started Xvfb DISPLAY)
+   * - `ppm-xvfb-run`: Wraps Logstalgia with `xvfb-run` + Mesa `llvmpipe` piping PPM to FFmpeg `-re`
+   * - `xvfb-x11grab`: Logstalgia renders onto persistent `DISPLAY` (e.g. `:99`) and FFmpeg captures via `x11grab`
+   */
+  readonly captureMode?: CaptureMode;
+  readonly x11Display?: string | null;
+  readonly lpNumThreads?: number | null;
+  readonly ffmpegThreads?: number | null;
+  /**
+   * Legacy alias for `captureMode: 'ppm-xvfb-run'`.
    */
   readonly useXvfbRun?: boolean;
   /**
@@ -128,19 +138,21 @@ export function buildLogstalgiaArgs(
   width: number,
   height: number,
   fps: number,
+  captureMode: CaptureMode = 'ppm-direct',
 ): readonly string[] {
-  return [
-    `-${width}x${height}`,
-    '-x',
-    '--no-vsync',
-    '--sync',
-    '--disable-progress',
-    '--output-ppm-stream',
-    '-',
-    '--output-framerate',
-    String(fps),
-    '-',
-  ];
+  const base = [`-${width}x${height}`, '-x', '--no-vsync', '--sync', '--disable-progress'];
+  if (captureMode === 'xvfb-x11grab') {
+    return [...base, '-'];
+  }
+  return [...base, '--output-ppm-stream', '-', '--output-framerate', String(fps), '-'];
+}
+
+export interface FfmpegHlsArgsOptions {
+  readonly width?: number;
+  readonly height?: number;
+  readonly captureMode?: CaptureMode;
+  readonly x11Display?: string | null;
+  readonly ffmpegThreads?: number | null;
 }
 
 export function buildFfmpegHlsArgs(
@@ -148,23 +160,47 @@ export function buildFfmpegHlsArgs(
   hlsOutputDir: string,
   hlsSegmentSeconds: number,
   hlsPlaylistSegments: number,
+  extra: FfmpegHlsArgsOptions = {},
 ): readonly string[] {
+  const captureMode = extra.captureMode ?? 'ppm-direct';
+  const inputArgs: string[] =
+    captureMode === 'xvfb-x11grab'
+      ? [
+          '-f',
+          'x11grab',
+          '-framerate',
+          String(fps),
+          '-video_size',
+          `${extra.width ?? 1280}x${extra.height ?? 720}`,
+          '-i',
+          `${extra.x11Display ?? ':99'}.0`,
+        ]
+      : [
+          '-re',
+          '-f',
+          'image2pipe',
+          '-framerate',
+          String(fps),
+          '-vcodec',
+          'ppm',
+          '-i',
+          '-',
+        ];
+
+  const threadArgs: string[] =
+    extra.ffmpegThreads !== null && extra.ffmpegThreads !== undefined
+      ? ['-threads', String(extra.ffmpegThreads)]
+      : [];
+
   return [
     '-y',
     '-hide_banner',
     '-loglevel',
     'warning',
-    '-re',
-    '-f',
-    'image2pipe',
-    '-framerate',
-    String(fps),
-    '-vcodec',
-    'ppm',
-    '-i',
-    '-',
+    ...inputArgs,
     '-c:v',
     'libx264',
+    ...threadArgs,
     '-pix_fmt',
     'yuv420p',
     '-profile:v',
@@ -354,35 +390,61 @@ export class LogstalgiaBridge {
     }
 
     this.waitingForDrain = false;
+    const captureMode: CaptureMode =
+      this.opts.captureMode ?? (this.opts.useXvfbRun === true ? 'ppm-xvfb-run' : 'ppm-direct');
     const lsBin = resolveLogstalgiaBinary(this.opts.logstalgiaBin);
-    const lsArgs = buildLogstalgiaArgs(this.opts.width, this.opts.height, this.opts.fps);
+    const lsArgs = buildLogstalgiaArgs(this.opts.width, this.opts.height, this.opts.fps, captureMode);
     const ffArgs = buildFfmpegHlsArgs(
       this.opts.fps,
       this.opts.hlsOutputDir,
       this.opts.hlsSegmentSeconds,
       this.opts.hlsPlaylistSegments,
+      {
+        width: this.opts.width,
+        height: this.opts.height,
+        captureMode,
+        x11Display: this.opts.x11Display ?? null,
+        ffmpegThreads: this.opts.ffmpegThreads ?? null,
+      },
     );
+
+    const lsEnv: NodeJS.ProcessEnv = { ...process.env };
+    if (captureMode === 'ppm-xvfb-run' || captureMode === 'xvfb-x11grab') {
+      lsEnv['LIBGL_ALWAYS_SOFTWARE'] = '1';
+    }
+    if (this.opts.x11Display !== null && this.opts.x11Display !== undefined) {
+      lsEnv['DISPLAY'] = this.opts.x11Display;
+    } else if (captureMode === 'xvfb-x11grab') {
+      lsEnv['DISPLAY'] = ':99';
+    }
+    if (this.opts.lpNumThreads !== null && this.opts.lpNumThreads !== undefined) {
+      lsEnv['LP_NUM_THREADS'] = String(this.opts.lpNumThreads);
+    }
 
     const ff = this.spawnFn(this.ffmpegBin, [...ffArgs], {
       stdio: ['pipe', 'ignore', 'pipe'],
+      env: lsEnv,
     });
 
     let ls: ChildProcess;
-    if (this.opts.useXvfbRun === true) {
+    if (captureMode === 'ppm-xvfb-run') {
       ls = this.spawnFn(
         'xvfb-run',
         ['-a', '-s', `-screen 0 ${this.opts.width}x${this.opts.height}x24`, lsBin, ...lsArgs],
         {
           stdio: ['pipe', 'pipe', 'pipe'],
-          env: {
-            ...process.env,
-            LIBGL_ALWAYS_SOFTWARE: '1',
-          },
+          env: lsEnv,
         },
       );
+    } else if (captureMode === 'xvfb-x11grab') {
+      ls = this.spawnFn(lsBin, [...lsArgs], {
+        stdio: ['pipe', 'ignore', 'pipe'],
+        env: lsEnv,
+      });
     } else {
       ls = this.spawnFn(lsBin, [...lsArgs], {
         stdio: ['pipe', 'pipe', 'pipe'],
+        env: lsEnv,
       });
     }
 
@@ -390,7 +452,7 @@ export class LogstalgiaBridge {
     this.lsProc = ls;
     this.startedAtMs = this.nowFn();
 
-    if (ls.stdout !== null) {
+    if (captureMode !== 'xvfb-x11grab' && ls.stdout !== null) {
       ls.stdout.pipe(ff.stdin);
     }
 
