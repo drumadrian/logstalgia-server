@@ -144,7 +144,7 @@ LS_PID=$!
 # 3) Start synthetic traffic generator feeding GEN_FIFO (keeps pipe open during idle)
 node "${REPO_ROOT}/dist-test/scripts/synthetic-generator.js" \
   --rate "${RATE}" --active-sec "${ACTIVE_SEC}" --idle-sec "${IDLE_SEC}" \
-  --format logstalgia --ip-privacy subnet --seed "${SEED}" \
+  --format logstalgia --privacy-masking none --ip-privacy full --seed "${SEED}" \
   >"${GEN_FIFO}" 2>"${OUT_DIR}/generator.json" &
 GEN_PID=$!
 

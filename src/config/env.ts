@@ -1,5 +1,6 @@
 export type IngestRecordFormat = 'auto' | 'json' | 'cloudfront-tsv' | 'clf-combined';
 export type KinesisInitialPosition = 'TRIM_HORIZON' | 'LATEST' | 'AT_TIMESTAMP';
+export type PrivacyMaskingMode = 'none' | 'strict';
 export type IpPrivacyMode = 'full' | 'subnet' | 'hmac-pseudonym';
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -20,6 +21,7 @@ export interface AppConfig {
   readonly checkpointPath: string;
   readonly windowDurationMs: number;
   readonly reorderWatermarkMs: number;
+  readonly privacyMasking: PrivacyMaskingMode;
   readonly sanitizeStripQuery: boolean;
   readonly ipPrivacyMode: IpPrivacyMode;
   readonly ipHmacSecret: string | null;
@@ -53,6 +55,7 @@ const VALID_INITIAL_POSITIONS: readonly KinesisInitialPosition[] = [
   'LATEST',
   'AT_TIMESTAMP',
 ];
+const VALID_PRIVACY_MASKING_MODES: readonly PrivacyMaskingMode[] = ['none', 'strict'];
 const VALID_IP_PRIVACY_MODES: readonly IpPrivacyMode[] = ['full', 'subnet', 'hmac-pseudonym'];
 const VALID_LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
 
@@ -156,7 +159,13 @@ function parseCloudFrontFields(raw: string | null): readonly string[] | null {
 export function loadConfig(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): AppConfig {
-  const ipPrivacyMode = readEnum(env, 'IP_PRIVACY_MODE', VALID_IP_PRIVACY_MODES, 'subnet');
+  // Default to zero privacy masking (`none`) for full university teaching visibility.
+  const privacyMasking = readEnum(env, 'PRIVACY_MASKING', VALID_PRIVACY_MASKING_MODES, 'none');
+  const defaultIpMode: IpPrivacyMode = privacyMasking === 'strict' ? 'subnet' : 'full';
+  const defaultStripQuery = privacyMasking === 'strict';
+
+  const ipPrivacyMode = readEnum(env, 'IP_PRIVACY_MODE', VALID_IP_PRIVACY_MODES, defaultIpMode);
+  const sanitizeStripQuery = readBoolean(env, 'SANITIZE_STRIP_QUERY', defaultStripQuery);
   const ipHmacSecret = readOptionalString(env, 'IP_HMAC_SECRET');
 
   if (ipPrivacyMode === 'hmac-pseudonym') {
@@ -196,7 +205,8 @@ export function loadConfig(
     checkpointPath: readString(env, 'CHECKPOINT_PATH', './state/kinesis-checkpoints.json'),
     windowDurationMs: readInt(env, 'WINDOW_DURATION_MS', 60000, 1000, 3600000),
     reorderWatermarkMs: readInt(env, 'REORDER_WATERMARK_MS', 500, 0, 10000),
-    sanitizeStripQuery: readBoolean(env, 'SANITIZE_STRIP_QUERY', true),
+    privacyMasking,
+    sanitizeStripQuery,
     ipPrivacyMode,
     ipHmacSecret,
     logstalgiaBin: readString(env, 'LOGSTALGIA_BIN', 'logstalgia'),

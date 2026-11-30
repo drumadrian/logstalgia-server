@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { ConfigError, loadConfig } from '../../src/config/env.js';
 
 describe('loadConfig', () => {
-  it('loads safe defaults when environment is empty', () => {
+  it('loads zero-masking university teaching defaults when environment is empty', () => {
     const cfg = loadConfig({});
     assert.equal(cfg.hostname, 'logstalgia.adriandrummond.com');
     assert.equal(cfg.httpHost, '127.0.0.1');
@@ -16,14 +16,22 @@ describe('loadConfig', () => {
     assert.equal(cfg.pollIntervalMs, 1000);
     assert.equal(cfg.windowDurationMs, 60000);
     assert.equal(cfg.reorderWatermarkMs, 500);
-    assert.equal(cfg.sanitizeStripQuery, true);
-    assert.equal(cfg.ipPrivacyMode, 'subnet');
+    assert.equal(cfg.privacyMasking, 'none');
+    assert.equal(cfg.sanitizeStripQuery, false);
+    assert.equal(cfg.ipPrivacyMode, 'full');
     assert.equal(cfg.ipHmacSecret, null);
     assert.equal(cfg.logstalgiaWidth, 1280);
     assert.equal(cfg.logstalgiaHeight, 720);
     assert.equal(cfg.logstalgiaFps, 30);
     assert.equal(cfg.hlsSegmentSeconds, 1);
     assert.equal(cfg.hlsPlaylistSegments, 65);
+  });
+
+  it('defaults to subnet IP masking and query stripping when PRIVACY_MASKING=strict is explicitly enabled', () => {
+    const cfg = loadConfig({ PRIVACY_MASKING: 'strict' });
+    assert.equal(cfg.privacyMasking, 'strict');
+    assert.equal(cfg.ipPrivacyMode, 'subnet');
+    assert.equal(cfg.sanitizeStripQuery, true);
   });
 
   it('parses valid explicit overrides including hmac-pseudonym mode and CloudFront fields', () => {
@@ -39,6 +47,7 @@ describe('loadConfig', () => {
       INITIAL_POSITION: 'TRIM_HORIZON',
       POLL_INTERVAL_MS: '250',
       REORDER_WATERMARK_MS: '0',
+      PRIVACY_MASKING: 'strict',
       SANITIZE_STRIP_QUERY: 'false',
       IP_PRIVACY_MODE: 'hmac-pseudonym',
       IP_HMAC_SECRET: 'super-secret-key-at-least-16-chars',
@@ -55,6 +64,7 @@ describe('loadConfig', () => {
     assert.equal(cfg.initialPosition, 'TRIM_HORIZON');
     assert.equal(cfg.pollIntervalMs, 250);
     assert.equal(cfg.reorderWatermarkMs, 0);
+    assert.equal(cfg.privacyMasking, 'strict');
     assert.equal(cfg.sanitizeStripQuery, false);
     assert.equal(cfg.ipPrivacyMode, 'hmac-pseudonym');
     assert.equal(cfg.ipHmacSecret, 'super-secret-key-at-least-16-chars');
@@ -83,6 +93,10 @@ describe('loadConfig', () => {
     assert.throws(
       () => loadConfig({ INGEST_RECORD_FORMAT: 'xml' }),
       (err: unknown) => err instanceof ConfigError && err.key === 'INGEST_RECORD_FORMAT',
+    );
+    assert.throws(
+      () => loadConfig({ PRIVACY_MASKING: 'partial' }),
+      (err: unknown) => err instanceof ConfigError && err.key === 'PRIVACY_MASKING',
     );
     assert.throws(
       () => loadConfig({ AWS_REGION: 'invalid_region!' }),

@@ -91,6 +91,9 @@ __pycache__/
 *.py[cod]
 .venv/
 
+# Local planning notes
+prompts.md
+
 # OS files
 .DS_Store
 Thumbs.db

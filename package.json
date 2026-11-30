@@ -27,5 +27,8 @@
     "eslint": "^9.39.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.46.0"
+  },
+  "dependencies": {
+    "@aws-sdk/client-kinesis": "^3.1180.0"
   }
 }

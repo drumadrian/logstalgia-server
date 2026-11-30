@@ -1,13 +1,21 @@
 import { createHmac } from 'node:crypto';
 import { isIPv4, isIPv6 } from 'node:net';
-import type { IpPrivacyMode } from '../config/env.js';
+import type { IpPrivacyMode, PrivacyMaskingMode } from '../config/env.js';
 import type { CanonicalHttpEvent, MetadataValue, PublicSafeEvent } from './canonical-event.js';
 
 export interface SanitizerOptions {
+  readonly privacyMasking: PrivacyMaskingMode;
   readonly stripQuery: boolean;
   readonly ipPrivacyMode: IpPrivacyMode;
   readonly ipHmacSecret: string | null;
 }
+
+export const DEFAULT_SANITIZER_OPTIONS: SanitizerOptions = Object.freeze({
+  privacyMasking: 'none',
+  stripQuery: false,
+  ipPrivacyMode: 'full',
+  ipHmacSecret: null,
+});
 
 export interface SanitizedUrlParts {
   readonly urlPath: string | null;
@@ -15,8 +23,10 @@ export interface SanitizedUrlParts {
 }
 
 export interface FormatLogstalgiaOptions {
-  readonly ipPrivacyMode: IpPrivacyMode;
-  readonly ipHmacSecret: string | null;
+  readonly privacyMasking?: PrivacyMaskingMode;
+  readonly stripQuery?: boolean;
+  readonly ipPrivacyMode?: IpPrivacyMode;
+  readonly ipHmacSecret?: string | null;
   /**
    * Optional render timestamp override (ms) used when clamping late-arriving
    * events to the live wall clock so Logstalgia --sync never drops them.
@@ -46,7 +56,7 @@ const SENSITIVE_VALUE_PATTERN =
  * values cannot break Logstalgia's pipe-delimited parser (`CustomAccessLog`)
  * or trigger upstream `filterLogLine` corruption.
  */
-export function stripLogstalgiaUnsafeChars(value: string, maxLength = 256): string {
+export function stripLogstalgiaUnsafeChars(value: string, maxLength = 512): string {
   let out = '';
   const limit = Math.min(value.length, maxLength);
   for (let i = 0; i < limit; i += 1) {
@@ -67,15 +77,20 @@ export function stripLogstalgiaUnsafeChars(value: string, maxLength = 256): stri
 }
 
 /**
- * Redacts query string values while normalizing the path component.
- * - If `stripQuery` is true, drops query strings completely.
- * - If `stripQuery` is false, preserves sanitized parameter NAMES only (never
- *   parameter values).
+ * Normalizes URL path and query string according to `privacyMasking` and
+ * `stripQuery`:
+ * - Default (`privacyMasking='none'`, `stripQuery=false`): preserves full
+ *   unmasked path and full query string (keys AND values) with wire-safe
+ *   delimiter/control-char neutralization only.
+ * - `stripQuery=true`: strips query string completely.
+ * - Opt-in `privacyMasking='strict'` with `stripQuery=false`: retains only
+ *   sanitized parameter keys (never values) and strips URL credentials.
  */
 export function sanitizeUrlPathAndQuery(
   rawPath: string | null,
   rawQuery: string | null,
   stripQuery: boolean,
+  privacyMasking: PrivacyMaskingMode = 'none',
 ): SanitizedUrlParts {
   if (rawPath === null && rawQuery === null) {
     return { urlPath: null, queryParamsSanitized: null };
@@ -90,7 +105,7 @@ export function sanitizeUrlPathAndQuery(
     pathPart = pathPart.slice(0, hashIdx);
   }
 
-  // If a full URL was logged as the path (e.g., proxy request), strip scheme/credentials/host
+  // If a full URL was logged as the path (e.g., proxy request), extract pathname + query
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(pathPart)) {
     try {
       const parsed = new URL(pathPart);
@@ -99,7 +114,6 @@ export function sanitizeUrlPathAndQuery(
         combinedQuery = parsed.search.slice(1);
       }
     } catch {
-      // Fallback: strip userinfo credentials if present
       pathPart = pathPart.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]+/, '');
     }
   }
@@ -130,7 +144,15 @@ export function sanitizeUrlPathAndQuery(
     };
   }
 
-  // Retain ONLY sanitized query parameter names, never values.
+  if (privacyMasking === 'none') {
+    const safeQuery = stripLogstalgiaUnsafeChars(combinedQuery, 512);
+    return {
+      urlPath: finalPath,
+      queryParamsSanitized: safeQuery.length > 0 ? safeQuery : null,
+    };
+  }
+
+  // Opt-in strict mode: retain ONLY sanitized query parameter names, never values.
   const keys: string[] = [];
   const seen = new Set<string>();
   for (const pair of combinedQuery.split('&')) {
@@ -156,7 +178,6 @@ export function sanitizeUrlPathAndQuery(
 }
 
 function expandIpv6ToGroups(ip: string): string[] | null {
-  // Handle IPv4-mapped IPv6 like ::ffff:198.51.100.42
   let normalized = ip.toLowerCase();
   const lastColon = normalized.lastIndexOf(':');
   if (lastColon >= 0 && normalized.includes('.')) {
@@ -179,7 +200,8 @@ function expandIpv6ToGroups(ip: string): string[] | null {
   }
 
   const left = (halves[0] ?? '').length > 0 ? (halves[0] ?? '').split(':') : [];
-  const right = halves.length === 2 && (halves[1] ?? '').length > 0 ? (halves[1] ?? '').split(':') : [];
+  const right =
+    halves.length === 2 && (halves[1] ?? '').length > 0 ? (halves[1] ?? '').split(':') : [];
   const missing = 8 - (left.length + right.length);
 
   if (halves.length === 1 && missing !== 0) {
@@ -194,24 +216,28 @@ function expandIpv6ToGroups(ip: string): string[] | null {
 }
 
 /**
- * Formats a client IP or hostname according to the configured privacy mode:
- * - `full`: cleaned IP/hostname verbatim
- * - `subnet`: masks IPv4 to `/24` (`a.b.c.0/24`) and IPv6 to `/48` (`g1:g2:g3::/48`);
- *   masks multi-label hostnames by stripping the leftmost label
- * - `hmac-pseudonym`: deterministic keyed HMAC-SHA256 pseudonym (`anon-<12hex>`)
+ * Formats a client identifier preferring full `clientHostname` first, falling
+ * back to `clientIp` (IPv4/IPv6) when no hostname is present:
+ * - `full` (default under `PRIVACY_MASKING=none`): unmasked hostname or IP verbatim
+ * - `subnet` (opt-in): masks IPv4 to `/24`, IPv6 to `/48`, or multi-label hostnames
+ * - `hmac-pseudonym` (opt-in): deterministic keyed HMAC-SHA256 (`anon-<12hex>`)
  */
 export function sanitizeClientIdentifier(
   clientIp: string | null,
   clientHostname: string | null,
-  mode: IpPrivacyMode,
-  hmacSecret: string | null,
+  mode: IpPrivacyMode = 'full',
+  hmacSecret: string | null = null,
 ): string {
-  const raw = clientIp ?? clientHostname;
-  if (raw === null) {
-    return 'unknown';
-  }
-  const cleaned = stripLogstalgiaUnsafeChars(raw, 128);
-  if (cleaned.length === 0 || cleaned === '-') {
+  const cleanHost = clientHostname !== null ? stripLogstalgiaUnsafeChars(clientHostname, 128) : '';
+  const cleanIp = clientIp !== null ? stripLogstalgiaUnsafeChars(clientIp, 128) : '';
+  const cleaned =
+    cleanHost.length > 0 && cleanHost !== '-'
+      ? cleanHost
+      : cleanIp.length > 0 && cleanIp !== '-'
+        ? cleanIp
+        : '';
+
+  if (cleaned.length === 0) {
     return 'unknown';
   }
 
@@ -234,7 +260,6 @@ export function sanitizeClientIdentifier(
   }
 
   if (isIPv6(cleaned)) {
-    // Strip IPv4-mapped prefix cleanly if present (::ffff:a.b.c.d -> a.b.c.0/24)
     const mappedMatch = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(cleaned);
     if (mappedMatch !== null && mappedMatch[1] !== undefined && isIPv4(mappedMatch[1])) {
       const octets = mappedMatch[1].split('.');
@@ -247,7 +272,6 @@ export function sanitizeClientIdentifier(
     return 'ipv6-masked';
   }
 
-  // Hostname fallback: drop leftmost label when 3+ labels exist
   const labels = cleaned.split('.');
   if (labels.length >= 3) {
     return labels.slice(1).join('.');
@@ -256,9 +280,15 @@ export function sanitizeClientIdentifier(
 }
 
 /**
- * Strips credentials, query strings, and fragments from referrer URLs.
+ * Formats referrer URLs:
+ * - Default (`privacyMasking='none'`): preserves full referrer with wire-safe
+ *   delimiter/control-char neutralization only.
+ * - Opt-in (`privacyMasking='strict'`): strips credentials, query strings, and fragments.
  */
-export function sanitizeReferrer(rawReferrer: string | null): string | null {
+export function sanitizeReferrer(
+  rawReferrer: string | null,
+  privacyMasking: PrivacyMaskingMode = 'none',
+): string | null {
   if (rawReferrer === null) {
     return null;
   }
@@ -267,17 +297,24 @@ export function sanitizeReferrer(rawReferrer: string | null): string | null {
     return null;
   }
 
+  if (privacyMasking === 'none') {
+    const safe = stripLogstalgiaUnsafeChars(trimmed, 512);
+    return safe.length > 0 ? safe : null;
+  }
+
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
-      const safe = stripLogstalgiaUnsafeChars(`${parsed.protocol}//${parsed.host}${parsed.pathname}`, 256);
+      const safe = stripLogstalgiaUnsafeChars(
+        `${parsed.protocol}//${parsed.host}${parsed.pathname}`,
+        256,
+      );
       return safe.length > 0 ? safe : null;
     } catch {
       return null;
     }
   }
 
-  // Non-URL referrer: strip query/fragment/sensitive patterns
   const withoutQuery = trimmed.split('?')[0]?.split('#')[0] ?? '';
   if (SENSITIVE_VALUE_PATTERN.test(withoutQuery)) {
     return null;
@@ -287,10 +324,14 @@ export function sanitizeReferrer(rawReferrer: string | null): string | null {
 }
 
 /**
- * Sanitizes User-Agent strings, stripping control characters, pipes, and any
- * accidentally embedded bearer tokens or JWTs.
+ * Formats User-Agent strings:
+ * - Default (`privacyMasking='none'`): preserves full UA with wire-safe cleaning.
+ * - Opt-in (`privacyMasking='strict'`): redacts embedded bearer tokens / JWTs.
  */
-export function sanitizeUserAgent(rawUa: string | null): string | null {
+export function sanitizeUserAgent(
+  rawUa: string | null,
+  privacyMasking: PrivacyMaskingMode = 'none',
+): string | null {
   if (rawUa === null) {
     return null;
   }
@@ -298,22 +339,27 @@ export function sanitizeUserAgent(rawUa: string | null): string | null {
   if (trimmed.length === 0 || trimmed === '-') {
     return null;
   }
-  const redacted = trimmed.replace(SENSITIVE_VALUE_PATTERN, '[REDACTED]');
-  const safe = stripLogstalgiaUnsafeChars(redacted, 160);
+  const candidate =
+    privacyMasking === 'strict' ? trimmed.replace(SENSITIVE_VALUE_PATTERN, '[REDACTED]') : trimmed;
+  const safe = stripLogstalgiaUnsafeChars(candidate, 256);
   return safe.length > 0 ? safe : null;
 }
 
 /**
- * Filters extra metadata to drop any sensitive keys (Authorization, Cookie,
- * tokens, secrets, API keys) and coerce safe primitives only.
+ * Filters/normalizes extra HTTP metadata:
+ * - Default (`privacyMasking='none'`): preserves all primitive metadata keys
+ *   and values with wire-safe cleaning.
+ * - Opt-in (`privacyMasking='strict'`): drops sensitive keys (`Authorization`,
+ *   `Cookie`, `token`, `secret`, `api_key`, `jwt`) and redacts bearer/JWT values.
  */
 export function sanitizeExtraMetadata(
   raw: Readonly<Record<string, unknown>>,
+  privacyMasking: PrivacyMaskingMode = 'none',
 ): Readonly<Record<string, MetadataValue>> {
   const result: Record<string, MetadataValue> = {};
 
   for (const [key, value] of Object.entries(raw)) {
-    if (SENSITIVE_KEY_PATTERN.test(key)) {
+    if (privacyMasking === 'strict' && SENSITIVE_KEY_PATTERN.test(key)) {
       continue;
     }
     const safeKey = stripLogstalgiaUnsafeChars(key, 64);
@@ -328,13 +374,11 @@ export function sanitizeExtraMetadata(
     } else if (typeof value === 'number' && Number.isFinite(value)) {
       result[safeKey] = value;
     } else if (typeof value === 'string') {
-      if (SENSITIVE_VALUE_PATTERN.test(value)) {
+      if (privacyMasking === 'strict' && SENSITIVE_VALUE_PATTERN.test(value)) {
         continue;
       }
-      result[safeKey] = stripLogstalgiaUnsafeChars(value, 160);
+      result[safeKey] = stripLogstalgiaUnsafeChars(value, 256);
     }
-    // Nested objects/arrays (e.g. raw headers maps) are intentionally dropped
-    // unless explicitly promoted to typed canonical fields.
   }
 
   return Object.freeze(result);
@@ -374,20 +418,35 @@ export function statusCodeToHexColour(statusCode: number | null): string {
  */
 export function formatLogstalgiaLine(
   event: CanonicalHttpEvent,
-  options: FormatLogstalgiaOptions,
+  options: FormatLogstalgiaOptions = {},
 ): string {
+  const privacyMasking: PrivacyMaskingMode = options.privacyMasking ?? 'none';
+  const ipPrivacyMode: IpPrivacyMode =
+    options.ipPrivacyMode ?? (privacyMasking === 'strict' ? 'subnet' : 'full');
+  const ipHmacSecret = options.ipHmacSecret ?? null;
+  const stripQuery = options.stripQuery ?? privacyMasking === 'strict';
+
   const effectiveMs = options.renderTimestampMs ?? event.eventTimestampMs;
   const timestampSec = Math.max(1, Math.floor(effectiveMs / 1000));
 
   const hostname = sanitizeClientIdentifier(
     event.clientIp,
     event.clientHostname,
-    options.ipPrivacyMode,
-    options.ipHmacSecret,
+    ipPrivacyMode,
+    ipHmacSecret,
   );
 
   const rawPath = event.urlPath !== null ? stripLogstalgiaUnsafeChars(event.urlPath, 256) : '';
-  const path = rawPath.length > 0 ? rawPath : '/';
+  const basePath = rawPath.length > 0 ? rawPath : '/';
+  const includeQuery =
+    privacyMasking === 'none' &&
+    !stripQuery &&
+    event.queryParamsSanitized !== null &&
+    event.queryParamsSanitized.length > 0;
+  const safeQuery = includeQuery
+    ? stripLogstalgiaUnsafeChars(event.queryParamsSanitized, 256)
+    : '';
+  const path = safeQuery.length > 0 ? `${basePath}?${safeQuery}` : basePath;
 
   const responseCode = event.statusCode !== null ? String(event.statusCode) : '000';
   const responseSize =
@@ -395,8 +454,9 @@ export function formatLogstalgiaLine(
 
   const success = event.statusCode === null || event.statusCode < 400 ? '1' : '0';
   const colour = statusCodeToHexColour(event.statusCode);
-  const referrer = event.referrer !== null ? stripLogstalgiaUnsafeChars(event.referrer, 200) : '';
-  const userAgent = event.userAgent !== null ? stripLogstalgiaUnsafeChars(event.userAgent, 160) : '';
+  const referrer = event.referrer !== null ? stripLogstalgiaUnsafeChars(event.referrer, 256) : '';
+  const userAgent =
+    event.userAgent !== null ? stripLogstalgiaUnsafeChars(event.userAgent, 200) : '';
   const vhostSource = event.httpHost ?? event.destinationHostname ?? '';
   const vhost = stripLogstalgiaUnsafeChars(vhostSource, 128);
   const pidSource =
@@ -420,13 +480,21 @@ export function formatLogstalgiaLine(
 }
 
 /**
- * Converts a CanonicalHttpEvent into a strictly browser-safe PublicSafeEvent
- * with raw payloads omitted and client IP masked per configuration.
+ * Converts a CanonicalHttpEvent into a browser-facing PublicSafeEvent.
+ * Under default `PRIVACY_MASKING=none` / `ipPrivacyMode='full'`, preserves
+ * full unmasked clientHostname, clientIp, destination/virtual host, path,
+ * query, referrer, userAgent, and metadata while omitting `rawRecord`.
  */
 export function toPublicSafeEvent(
   event: CanonicalHttpEvent,
-  options: Pick<SanitizerOptions, 'ipPrivacyMode' | 'ipHmacSecret'>,
+  options: Partial<Pick<SanitizerOptions, 'privacyMasking' | 'ipPrivacyMode' | 'ipHmacSecret'>> = {},
 ): PublicSafeEvent {
+  const privacyMasking: PrivacyMaskingMode = options.privacyMasking ?? 'none';
+  const ipPrivacyMode: IpPrivacyMode =
+    options.ipPrivacyMode ?? (privacyMasking === 'strict' ? 'subnet' : 'full');
+  const ipHmacSecret = options.ipHmacSecret ?? null;
+  const unmaskClient = ipPrivacyMode === 'full';
+
   return {
     eventId: event.eventId,
     eventTimestampMs: event.eventTimestampMs,
@@ -435,9 +503,11 @@ export function toPublicSafeEvent(
     clientDisplay: sanitizeClientIdentifier(
       event.clientIp,
       event.clientHostname,
-      options.ipPrivacyMode,
-      options.ipHmacSecret,
+      ipPrivacyMode,
+      ipHmacSecret,
     ),
+    clientHostname: unmaskClient ? event.clientHostname : null,
+    clientIp: unmaskClient ? event.clientIp : null,
     destinationHostname: event.destinationHostname,
     httpHost: event.httpHost,
     httpMethod: event.httpMethod,

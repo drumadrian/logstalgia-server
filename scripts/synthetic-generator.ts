@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { IpPrivacyMode } from '../src/config/env.js';
+import type { IpPrivacyMode, PrivacyMaskingMode } from '../src/config/env.js';
 import type { CanonicalHttpEvent } from '../src/schema/canonical-event.js';
 import { formatLogstalgiaLine } from '../src/schema/sanitizer.js';
 
@@ -10,6 +10,7 @@ export interface GeneratorOptions {
   readonly activeSeconds: number;
   readonly idleSeconds: number;
   readonly format: GeneratorOutputFormat;
+  readonly privacyMasking: PrivacyMaskingMode;
   readonly ipPrivacyMode: IpPrivacyMode;
   readonly ipHmacSecret: string | null;
   readonly seed: number;
@@ -28,9 +29,32 @@ export interface GeneratorSummary {
   readonly firstEventEpochSec: number | null;
   readonly lastEventEpochSec: number | null;
   readonly format: GeneratorOutputFormat;
+  readonly privacyMasking: PrivacyMaskingMode;
   readonly ipPrivacyMode: IpPrivacyMode;
   readonly seed: number;
 }
+
+const SAMPLE_CLIENT_HOSTNAMES: readonly (string | null)[] = Object.freeze([
+  'student-laptop-01.erau.edu',
+  'student-laptop-02.erau.edu',
+  'student-laptop-03.erau.edu',
+  'lab-workstation-04.campus.local',
+  'lab-workstation-07.campus.local',
+  'hpc-node-02.erau.edu',
+  'faculty-mbp.erau.edu',
+  'classroom-demo-01.erau.edu',
+  'mobile-client-09.wifi.erau.edu',
+  'research-desktop.math.erau.edu',
+  null,
+  null,
+]);
+
+const SAMPLE_DESTINATION_HOSTS: readonly string[] = Object.freeze([
+  'logstalgia.adriandrummond.com',
+  'logstalgia.adriandrummond.com',
+  'api.logstalgia.adriandrummond.com',
+  'cdn.logstalgia.adriandrummond.com',
+]);
 
 const SAMPLE_PATHS: readonly string[] = Object.freeze([
   '/',
@@ -50,6 +74,14 @@ const SAMPLE_PATHS: readonly string[] = Object.freeze([
   '/api/v1/metrics',
 ]);
 
+const SAMPLE_QUERIES: readonly (string | null)[] = Object.freeze([
+  null,
+  null,
+  'course=MA553&demo=live',
+  'page=2&sort=latency',
+  'window=60s&format=hls',
+]);
+
 const SAMPLE_METHODS: readonly string[] = Object.freeze(['GET', 'GET', 'GET', 'GET', 'POST', 'HEAD']);
 
 const SAMPLE_USER_AGENTS: readonly string[] = Object.freeze([
@@ -62,7 +94,7 @@ const SAMPLE_USER_AGENTS: readonly string[] = Object.freeze([
 const SAMPLE_REFERRERS: readonly (string | null)[] = Object.freeze([
   'https://adriandrummond.com/',
   'https://github.com/drumadrian/logstalgia-server',
-  'https://logstalgia.adriandrummond.com/',
+  'https://logstalgia.adriandrummond.com/?view=live',
   null,
 ]);
 
@@ -90,7 +122,7 @@ function pickStatusCode(r: number): number {
 }
 
 function pickClientIp(rng: () => number): string {
-  // RFC 5737 TEST-NET-1/2/3 synthetic addresses only (never real user IPs)
+  // RFC 5737 TEST-NET-1/2/3 synthetic addresses (unmasked full IPs)
   const netIdx = Math.floor(rng() * 3);
   const hostOctet = 1 + Math.floor(rng() * 250);
   if (netIdx === 0) return `192.0.2.${hostOctet}`;
@@ -105,6 +137,7 @@ export function buildSyntheticEvent(
   hostname: string,
 ): CanonicalHttpEvent {
   const path = SAMPLE_PATHS[Math.floor(rng() * SAMPLE_PATHS.length)] ?? '/';
+  const query = SAMPLE_QUERIES[Math.floor(rng() * SAMPLE_QUERIES.length)] ?? null;
   const method = SAMPLE_METHODS[Math.floor(rng() * SAMPLE_METHODS.length)] ?? 'GET';
   const statusCode = pickStatusCode(rng());
   const responseBytes =
@@ -115,6 +148,12 @@ export function buildSyntheticEvent(
   const referrer = SAMPLE_REFERRERS[Math.floor(rng() * SAMPLE_REFERRERS.length)] ?? null;
   const userAgent = SAMPLE_USER_AGENTS[Math.floor(rng() * SAMPLE_USER_AGENTS.length)] ?? null;
   const clientIp = pickClientIp(rng);
+  const clientHostname =
+    SAMPLE_CLIENT_HOSTNAMES[Math.floor(rng() * SAMPLE_CLIENT_HOSTNAMES.length)] ?? null;
+  const destHost =
+    hostname !== 'logstalgia.adriandrummond.com'
+      ? hostname
+      : (SAMPLE_DESTINATION_HOSTS[Math.floor(rng() * SAMPLE_DESTINATION_HOSTS.length)] ?? hostname);
   const shardIdx = seq % 4;
   const seqStr = String(seq).padStart(12, '0');
 
@@ -124,12 +163,12 @@ export function buildSyntheticEvent(
     kinesisArrivalTimestampMs: nowMs,
     ingestTimestampMs: nowMs,
     clientIp,
-    clientHostname: null,
-    destinationHostname: hostname,
-    httpHost: hostname,
+    clientHostname,
+    destinationHostname: destHost,
+    httpHost: destHost,
     httpMethod: method,
     urlPath: path,
-    queryParamsSanitized: null,
+    queryParamsSanitized: query,
     httpVersion: 'HTTP/2',
     statusCode,
     responseBytes,
@@ -139,17 +178,18 @@ export function buildSyntheticEvent(
     extraMetadata: { synthetic: true, shardIndex: shardIdx },
     kinesisShardId: `shardId-00000000000${shardIdx}`,
     kinesisSequenceNumber: seqStr,
-    kinesisPartitionKey: clientIp,
+    kinesisPartitionKey: clientHostname ?? clientIp,
     rawRecord: '',
   };
 }
 
 export function formatSyntheticOutput(
   event: CanonicalHttpEvent,
-  options: Pick<GeneratorOptions, 'format' | 'ipPrivacyMode' | 'ipHmacSecret'>,
+  options: Pick<GeneratorOptions, 'format' | 'privacyMasking' | 'ipPrivacyMode' | 'ipHmacSecret'>,
 ): string {
   if (options.format === 'logstalgia') {
     return formatLogstalgiaLine(event, {
+      privacyMasking: options.privacyMasking,
       ipPrivacyMode: options.ipPrivacyMode,
       ipHmacSecret: options.ipHmacSecret,
     });
@@ -159,9 +199,12 @@ export function formatSyntheticOutput(
     requestId: event.eventId,
     timestamp: event.eventTimestampMs,
     clientIp: event.clientIp,
+    clientHostname: event.clientHostname,
+    destinationHostname: event.destinationHostname,
     httpHost: event.httpHost,
     method: event.httpMethod,
     path: event.urlPath,
+    query: event.queryParamsSanitized,
     httpVersion: event.httpVersion,
     status: event.statusCode,
     bytes: event.responseBytes,
@@ -176,7 +219,8 @@ export function parseCliArgs(argv: readonly string[]): GeneratorOptions {
   let activeSeconds = 30;
   let idleSeconds = 30;
   let format: GeneratorOutputFormat = 'logstalgia';
-  let ipPrivacyMode: IpPrivacyMode = 'subnet';
+  let privacyMasking: PrivacyMaskingMode = 'none';
+  let ipPrivacyMode: IpPrivacyMode | null = null;
   let ipHmacSecret: string | null = process.env['IP_HMAC_SECRET'] ?? null;
   let seed = 553;
   let hostname = 'logstalgia.adriandrummond.com';
@@ -199,6 +243,12 @@ export function parseCliArgs(argv: readonly string[]): GeneratorOptions {
       }
       format = next;
       i += 1;
+    } else if (arg === '--privacy-masking' && next !== undefined) {
+      if (next !== 'none' && next !== 'strict') {
+        throw new Error(`Invalid --privacy-masking "${next}". Expected none|strict.`);
+      }
+      privacyMasking = next;
+      i += 1;
     } else if (arg === '--ip-privacy' && next !== undefined) {
       if (next !== 'full' && next !== 'subnet' && next !== 'hmac-pseudonym') {
         throw new Error(`Invalid --ip-privacy "${next}". Expected full|subnet|hmac-pseudonym.`);
@@ -217,8 +267,8 @@ export function parseCliArgs(argv: readonly string[]): GeneratorOptions {
     } else if (arg === '--help' || arg === '-h') {
       process.stderr.write(
         'Usage: synthetic-generator [--rate N] [--active-sec N] [--idle-sec N] ' +
-          '[--format logstalgia|json] [--ip-privacy full|subnet|hmac-pseudonym] ' +
-          '[--seed N] [--hostname HOST]\n',
+          '[--format logstalgia|json] [--privacy-masking none|strict] ' +
+          '[--ip-privacy full|subnet|hmac-pseudonym] [--seed N] [--hostname HOST]\n',
       );
       process.exit(0);
     }
@@ -233,8 +283,11 @@ export function parseCliArgs(argv: readonly string[]): GeneratorOptions {
   if (!Number.isFinite(idleSeconds) || idleSeconds < 0) {
     throw new Error(`Invalid --idle-sec: ${idleSeconds}`);
   }
-  if (ipPrivacyMode === 'hmac-pseudonym' && (ipHmacSecret === null || ipHmacSecret.length < 16)) {
-    // Generate ephemeral session secret only for local synthetic runs when none supplied
+
+  const resolvedIpMode: IpPrivacyMode =
+    ipPrivacyMode ?? (privacyMasking === 'strict' ? 'subnet' : 'full');
+
+  if (resolvedIpMode === 'hmac-pseudonym' && (ipHmacSecret === null || ipHmacSecret.length < 16)) {
     ipHmacSecret = randomBytes(24).toString('hex');
   }
 
@@ -243,7 +296,8 @@ export function parseCliArgs(argv: readonly string[]): GeneratorOptions {
     activeSeconds,
     idleSeconds,
     format,
-    ipPrivacyMode,
+    privacyMasking,
+    ipPrivacyMode: resolvedIpMode,
     ipHmacSecret,
     seed,
     hostname,
@@ -302,7 +356,6 @@ export async function runSyntheticGenerator(
   process.once('SIGINT', stopHandler);
   process.once('SIGTERM', stopHandler);
 
-  // Active traffic phase
   while (!runState.stopped) {
     const elapsedNs = process.hrtime.bigint() - startWallNs;
     if (elapsedNs >= activeTargetNs) {
@@ -348,7 +401,6 @@ export async function runSyntheticGenerator(
   const activeEndNs = process.hrtime.bigint();
   const activeElapsedSec = Number(activeEndNs - startWallNs) / 1e9;
 
-  // Idle phase: keep pipe open, emit zero bytes
   const idleTargetNs = BigInt(Math.round(options.idleSeconds * 1e9));
   while (!runState.stopped) {
     const idleElapsedNs = process.hrtime.bigint() - activeEndNs;
@@ -379,6 +431,7 @@ export async function runSyntheticGenerator(
     firstEventEpochSec,
     lastEventEpochSec,
     format: options.format,
+    privacyMasking: options.privacyMasking,
     ipPrivacyMode: options.ipPrivacyMode,
     seed: options.seed,
   };

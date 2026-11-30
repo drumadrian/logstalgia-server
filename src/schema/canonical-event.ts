@@ -39,16 +39,18 @@ export interface CanonicalHttpEvent {
   readonly kinesisSequenceNumber: string;
   readonly kinesisPartitionKey: string;
   /**
-   * Preserved strictly for local debugging/quarantine; NEVER emitted to public
-   * web clients or Logstalgia.
+   * Preserved strictly for local debugging/quarantine; omitted from wire
+   * telemetry payloads (`PublicSafeEvent`).
    */
   readonly rawRecord: string;
 }
 
 /**
- * Browser-safe subset of CanonicalHttpEvent guaranteed to omit raw payloads,
- * raw client IPs (unless explicitly configured as full), query values, and
- * sensitive headers.
+ * Browser-facing event representation emitted over SSE/API telemetry.
+ * In default teaching mode (`PRIVACY_MASKING=none`), exposes full unmasked
+ * client hostname/IP, destination/virtual host, path, query, referrer, UA,
+ * and metadata. In opt-in strict mode (`PRIVACY_MASKING=strict`), redacts
+ * client IP/query/secrets per configured policy.
  */
 export interface PublicSafeEvent {
   readonly eventId: string;
@@ -56,6 +58,8 @@ export interface PublicSafeEvent {
   readonly kinesisArrivalTimestampMs: number | null;
   readonly ingestTimestampMs: number;
   readonly clientDisplay: string;
+  readonly clientHostname: string | null;
+  readonly clientIp: string | null;
   readonly destinationHostname: string | null;
   readonly httpHost: string | null;
   readonly httpMethod: string | null;

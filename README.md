@@ -91,7 +91,7 @@ npm run check
 | --- | --- | --- |
 | **Phase 1** | Repository skeleton, upstream Logstalgia source research, architecture docs, typed config, canonical schema, pluggable parsers, PII sanitizer, unit tests | **Complete** |
 | **Phase 2** | Native Logstalgia reproducible builder (`v1.1.5`), synthetic traffic generator, 60s active/idle Experiment A (`--output-ppm-stream` + `-re` pacing) & `ffprobe` CMAF/HLS verification | **Complete** (Linux `Xvfb` Exp. B deferred to Phase 5 EC2) |
-| **Phase 3** | Kinesis shard manager, atomic checkpoint store, consumer + mock stream, 60s rolling-window algorithms (`TimeBucketRing`, `MinHeap`, `NaiveArray`) | Planned |
+| **Phase 3** | Kinesis shard manager, atomic checkpoint store, consumer + deterministic mock stream, 60s rolling-window algorithms (`TimeBucketRing`, `MinHeap`, `NaiveArray`), zero-masking classroom visibility default, and verified `logstalgia` stream ARN | **Complete** |
 | **Phase 4** | Managed Logstalgia/FFmpeg CMAF-HLS pipeline, `/healthz`, `/metrics`, SSE telemetry, responsive dark-theme SPA with 60s DVR replay | Planned |
 | **Phase 5** | Approval-gated AWS EC2 deployment, least-privilege IAM (IMDSv2), systemd hardening, Nginx, Route 53, Certbot HTTPS | Planned |
 | **Phase 6** | MA 553 HPC profiling & multi-trial benchmarks (10–10,000 req/s), compiler flags (`-O2`, `-O3 -march=native`, LTO, PGO), threading & Amdahl's Law analysis | Planned |
@@ -106,11 +106,11 @@ npm run check
 
 ---
 
-## Security, Privacy & Cost Notice
+## Traffic Visibility, Security & Cost Notice
 
-- **Zero Browser Credentials:** Browsers connect strictly to HTTPS on Nginx; AWS IAM credentials never leave EC2 IMDSv2.
-- **Mandatory Sanitization:** Query string values, `Authorization` headers, cookies, tokens, and raw payloads are redacted before Logstalgia rendering or public telemetry emission. Client IPs default to `/24` (IPv4) / `/48` (IPv6) subnet masking (`IP_PRIVACY_MODE=subnet`) or keyed HMAC pseudonymization (`hmac-pseudonym`).
-- **Cost Discipline:** High-rate load testing (10–10,000 req/s) runs exclusively against the local deterministic mock harness—never against live AWS Kinesis shards.
+- **Classroom Visibility Default (`PRIVACY_MASKING=none`):** Designed for university teaching and live classroom demonstrations, the pipeline defaults to zero privacy masking: Logstalgia (`-x`) displays full unmasked client hostnames (falling back to full unmasked IPv4/IPv6), destination/virtual host (`httpHost` / `destinationHostname`), full URL paths and query strings, referrers, user agents, and HTTP metadata while strictly neutralizing wire delimiters (`|`, `\r`, `\n`). Optional privacy redaction (`PRIVACY_MASKING=strict`, `/24` & `/48` subnet masking or `hmac-pseudonym`, query/header stripping) remains available via explicit opt-in.
+- **Zero Browser Credentials & Dedicated Kinesis Stream:** Browsers connect strictly to HTTPS on Nginx; AWS IAM credentials never leave EC2 IMDSv2. Dedicated stream ARN: `arn:aws:kinesis:us-east-1:101845606311:stream/logstalgia` (`PROVISIONED`, 1 shard, 24h retention, ~$0.36/day).
+- **Cost Discipline:** High-rate load testing (10–10,000 req/s) and all automated CI/unit/integration tests run exclusively against `src/kinesis/mock-stream.ts`—never against live AWS Kinesis shards.
 
 ## License
 

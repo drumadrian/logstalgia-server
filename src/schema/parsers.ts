@@ -1,4 +1,5 @@
-import type { IngestRecordFormat } from '../config/env.js';
+import { isIP } from 'node:net';
+import type { IngestRecordFormat, PrivacyMaskingMode } from '../config/env.js';
 import {
   computeEventId,
   type CanonicalHttpEvent,
@@ -10,7 +11,6 @@ import {
   sanitizeReferrer,
   sanitizeUrlPathAndQuery,
   sanitizeUserAgent,
-  type SanitizerOptions,
 } from './sanitizer.js';
 
 export type DetectedRecordFormat = Exclude<IngestRecordFormat, 'auto'>;
@@ -23,7 +23,10 @@ export interface ParseErrorDetail {
 
 export interface ParseRecordOptions {
   readonly format: IngestRecordFormat;
-  readonly sanitizer: Pick<SanitizerOptions, 'stripQuery'>;
+  readonly sanitizer?: {
+    readonly privacyMasking?: PrivacyMaskingMode;
+    readonly stripQuery?: boolean;
+  };
   readonly cloudFrontFields?: readonly string[] | null;
 }
 
@@ -35,7 +38,7 @@ export interface ParseRecordResult {
 
 /**
  * Default AWS CloudFront Real-Time Log TSV field order. Override via
- * CLOUDFRONT_TSV_FIELDS once live stream schema is inspected.
+ * CLOUDFRONT_TSV_FIELDS when using custom CloudFront real-time field sets.
  */
 export const DEFAULT_CLOUDFRONT_TSV_FIELDS: readonly string[] = Object.freeze([
   'timestamp',
@@ -74,10 +77,8 @@ const NCSA_MONTHS: Readonly<Record<string, number>> = Object.freeze({
   Dec: 11,
 });
 
-// Matches Apache/Nginx Common or Combined Log Format, with optional leading
-// virtual host and optional trailing PID/token.
 const CLF_COMBINED_REGEX =
-  /^(?:(?<vhost>[a-zA-Z0-9._:-]+)\s+)?(?<clientIp>\S+)\s+\S+\s+\S+\s+\[(?<timestamp>[^\]]+)\]\s+"(?<request>[^"]*)"\s+(?<status>\d{3}|-)\s+(?<bytes>\d+|-)(?:\s+"(?<referrer>[^"]*)"\s+"(?<userAgent>[^"]*)")?(?:\s+(?<pid>\S+))?$/;
+  /^(?:(?<vhost>[a-zA-Z0-9._:-]+)\s+)?(?<clientAddr>\S+)\s+\S+\s+\S+\s+\[(?<timestamp>[^\]]+)\]\s+"(?<request>[^"]*)"\s+(?<status>\d{3}|-)\s+(?<bytes>\d+|-)(?:\s+"(?<referrer>[^"]*)"\s+"(?<userAgent>[^"]*)")?(?:\s+(?<pid>\S+))?$/;
 
 const NCSA_TIME_REGEX =
   /^(\d{2})\/([A-Z][a-z]{2})\/(\d{4}):(\d{2}):(\d{2}):(\d{2})\s+([+-])(\d{2})(\d{2})$/;
@@ -152,7 +153,6 @@ function parseDurationMs(value: unknown, assumeSeconds = false): number | null {
 
 function parseFlexibleTimestampMs(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    // Distinguish Unix seconds (~1e9..1e10) vs milliseconds (~1e12+)
     return value < 1e11 ? Math.round(value * 1000) : Math.round(value);
   }
 
@@ -248,6 +248,7 @@ function firstDefined(obj: Record<string, unknown>, keys: readonly string[]): un
 function extractExtraMetadata(
   obj: Record<string, unknown>,
   consumedKeys: ReadonlySet<string>,
+  privacyMasking: PrivacyMaskingMode,
 ): Readonly<Record<string, MetadataValue>> {
   const rawMeta: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
@@ -256,7 +257,7 @@ function extractExtraMetadata(
     }
     rawMeta[key] = value;
   }
-  return sanitizeExtraMetadata(rawMeta);
+  return sanitizeExtraMetadata(rawMeta, privacyMasking);
 }
 
 const JSON_CONSUMED_KEYS = new Set<string>([
@@ -280,6 +281,10 @@ const JSON_CONSUMED_KEYS = new Set<string>([
   'ip',
   'clientHostname',
   'client_hostname',
+  'clientHost',
+  'client_host',
+  'remoteHost',
+  'remote_host',
   'destinationHostname',
   'destination_hostname',
   'httpHost',
@@ -342,6 +347,7 @@ function parseJsonLine(
   subRecordIndex: number,
   ingestTimestampMs: number,
   stripQuery: boolean,
+  privacyMasking: PrivacyMaskingMode,
 ): CanonicalHttpEvent {
   let parsed: unknown;
   try {
@@ -369,13 +375,29 @@ function parseJsonLine(
     envelope.approximateArrivalTimestampMs ??
     ingestTimestampMs;
 
-  const rawPath = firstString(obj, ['urlPath', 'url_path', 'path', 'cs-uri-stem', 'cs_uri_stem', 'uri', 'url']);
-  const rawQuery = firstString(obj, ['query', 'queryString', 'query_string', 'cs-uri-query', 'cs_uri_query']);
-  const sanitizedUrl = sanitizeUrlPathAndQuery(rawPath, rawQuery, stripQuery);
+  const rawPath = firstString(obj, [
+    'urlPath',
+    'url_path',
+    'path',
+    'cs-uri-stem',
+    'cs_uri_stem',
+    'uri',
+    'url',
+  ]);
+  const rawQuery = firstString(obj, [
+    'query',
+    'queryString',
+    'query_string',
+    'cs-uri-query',
+    'cs_uri_query',
+  ]);
+  const sanitizedUrl = sanitizeUrlPathAndQuery(rawPath, rawQuery, stripQuery, privacyMasking);
 
   const durationMs =
-    parseDurationMs(firstDefined(obj, ['durationMs', 'duration_ms', 'latencyMs', 'latency_ms']), false) ??
-    parseDurationMs(firstDefined(obj, ['time-taken', 'time_taken']), true);
+    parseDurationMs(
+      firstDefined(obj, ['durationMs', 'duration_ms', 'latencyMs', 'latency_ms']),
+      false,
+    ) ?? parseDurationMs(firstDefined(obj, ['time-taken', 'time_taken']), true);
 
   const logicalRequestId = firstString(obj, [
     'eventId',
@@ -385,7 +407,15 @@ function parseJsonLine(
     'x_edge_request_id',
   ]);
 
-  const httpHost = firstString(obj, ['httpHost', 'http_host', 'x-host-header', 'cs-host', 'cs_host', 'host', 'vhost']);
+  const httpHost = firstString(obj, [
+    'httpHost',
+    'http_host',
+    'x-host-header',
+    'cs-host',
+    'cs_host',
+    'host',
+    'vhost',
+  ]);
   const destinationHostname =
     firstString(obj, ['destinationHostname', 'destination_hostname']) ?? httpHost;
 
@@ -399,20 +429,47 @@ function parseJsonLine(
     eventTimestampMs,
     kinesisArrivalTimestampMs: envelope.approximateArrivalTimestampMs,
     ingestTimestampMs,
-    clientIp: firstString(obj, ['clientIp', 'client_ip', 'c-ip', 'c_ip', 'remoteAddr', 'remote_addr', 'ip']),
-    clientHostname: firstString(obj, ['clientHostname', 'client_hostname']),
+    clientIp: firstString(obj, [
+      'clientIp',
+      'client_ip',
+      'c-ip',
+      'c_ip',
+      'remoteAddr',
+      'remote_addr',
+      'ip',
+    ]),
+    clientHostname: firstString(obj, [
+      'clientHostname',
+      'client_hostname',
+      'clientHost',
+      'client_host',
+      'remoteHost',
+      'remote_host',
+    ]),
     destinationHostname,
     httpHost,
-    httpMethod: firstString(obj, ['httpMethod', 'http_method', 'method', 'cs-method', 'cs_method'])?.toUpperCase() ?? null,
+    httpMethod:
+      firstString(obj, ['httpMethod', 'http_method', 'method', 'cs-method', 'cs_method'])?.toUpperCase() ??
+      null,
     urlPath: sanitizedUrl.urlPath,
     queryParamsSanitized: sanitizedUrl.queryParamsSanitized,
     httpVersion: firstString(obj, ['httpVersion', 'http_version', 'cs-protocol-version', 'protocol']),
-    statusCode: parseStatusCode(firstDefined(obj, ['statusCode', 'status_code', 'status', 'sc-status', 'sc_status'])),
-    responseBytes: parseNonNegativeInt(firstDefined(obj, ['responseBytes', 'response_bytes', 'sc-bytes', 'sc_bytes', 'bytes'])),
+    statusCode: parseStatusCode(
+      firstDefined(obj, ['statusCode', 'status_code', 'status', 'sc-status', 'sc_status']),
+    ),
+    responseBytes: parseNonNegativeInt(
+      firstDefined(obj, ['responseBytes', 'response_bytes', 'sc-bytes', 'sc_bytes', 'bytes']),
+    ),
     durationMs,
-    referrer: sanitizeReferrer(firstString(obj, ['referrer', 'referer', 'cs-referer', 'cs_referer'])),
-    userAgent: sanitizeUserAgent(firstString(obj, ['userAgent', 'user_agent', 'cs-user-agent', 'cs_user_agent'])),
-    extraMetadata: extractExtraMetadata(obj, JSON_CONSUMED_KEYS),
+    referrer: sanitizeReferrer(
+      firstString(obj, ['referrer', 'referer', 'cs-referer', 'cs_referer']),
+      privacyMasking,
+    ),
+    userAgent: sanitizeUserAgent(
+      firstString(obj, ['userAgent', 'user_agent', 'cs-user-agent', 'cs_user_agent']),
+      privacyMasking,
+    ),
+    extraMetadata: extractExtraMetadata(obj, JSON_CONSUMED_KEYS, privacyMasking),
     kinesisShardId: envelope.shardId,
     kinesisSequenceNumber: envelope.sequenceNumber,
     kinesisPartitionKey: envelope.partitionKey,
@@ -426,6 +483,7 @@ function parseCloudFrontTsvLine(
   subRecordIndex: number,
   ingestTimestampMs: number,
   stripQuery: boolean,
+  privacyMasking: PrivacyMaskingMode,
   fieldSchema: readonly string[],
 ): CanonicalHttpEvent {
   const columns = line.split('\t');
@@ -455,6 +513,7 @@ function parseCloudFrontTsvLine(
     rawPath !== null ? safeDecodeUriComponent(rawPath) : null,
     rawQuery,
     stripQuery,
+    privacyMasking,
   );
 
   const rawUa = normalizeNullableString(mapped['cs-user-agent']);
@@ -501,9 +560,15 @@ function parseCloudFrontTsvLine(
     statusCode: parseStatusCode(mapped['sc-status']),
     responseBytes: parseNonNegativeInt(mapped['sc-bytes']),
     durationMs: parseDurationMs(mapped['time-taken'], true),
-    referrer: sanitizeReferrer(rawReferer !== null ? safeDecodeUriComponent(rawReferer) : null),
-    userAgent: sanitizeUserAgent(rawUa !== null ? safeDecodeUriComponent(rawUa) : null),
-    extraMetadata: sanitizeExtraMetadata(extraRaw),
+    referrer: sanitizeReferrer(
+      rawReferer !== null ? safeDecodeUriComponent(rawReferer) : null,
+      privacyMasking,
+    ),
+    userAgent: sanitizeUserAgent(
+      rawUa !== null ? safeDecodeUriComponent(rawUa) : null,
+      privacyMasking,
+    ),
+    extraMetadata: sanitizeExtraMetadata(extraRaw, privacyMasking),
     kinesisShardId: envelope.shardId,
     kinesisSequenceNumber: envelope.sequenceNumber,
     kinesisPartitionKey: envelope.partitionKey,
@@ -517,6 +582,7 @@ function parseClfCombinedLine(
   subRecordIndex: number,
   ingestTimestampMs: number,
   stripQuery: boolean,
+  privacyMasking: PrivacyMaskingMode,
 ): CanonicalHttpEvent {
   const match = CLF_COMBINED_REGEX.exec(line);
   if (match === null || match.groups === undefined) {
@@ -532,13 +598,18 @@ function parseClfCombinedLine(
   const requestLine = (groups['request'] ?? '').trim();
   const requestParts = requestLine.split(/\s+/);
   const httpMethod =
-    requestParts.length >= 2 ? normalizeNullableString(requestParts[0])?.toUpperCase() ?? null : null;
-  const rawUri = requestParts.length >= 2 ? normalizeNullableString(requestParts[1]) : normalizeNullableString(requestParts[0]);
+    requestParts.length >= 2 ? (normalizeNullableString(requestParts[0])?.toUpperCase() ?? null) : null;
+  const rawUri =
+    requestParts.length >= 2
+      ? normalizeNullableString(requestParts[1])
+      : normalizeNullableString(requestParts[0]);
   const httpVersion = requestParts.length >= 3 ? normalizeNullableString(requestParts[2]) : null;
 
-  const sanitizedUrl = sanitizeUrlPathAndQuery(rawUri, null, stripQuery);
+  const sanitizedUrl = sanitizeUrlPathAndQuery(rawUri, null, stripQuery, privacyMasking);
   const vhost = normalizeNullableString(groups['vhost']);
   const pid = normalizeNullableString(groups['pid']);
+  const clientAddr = normalizeNullableString(groups['clientAddr']);
+  const addrIsIp = clientAddr !== null && isIP(clientAddr) !== 0;
 
   const extraRaw: Record<string, unknown> = {};
   if (pid !== null) {
@@ -550,8 +621,8 @@ function parseClfCombinedLine(
     eventTimestampMs: parsedTs,
     kinesisArrivalTimestampMs: envelope.approximateArrivalTimestampMs,
     ingestTimestampMs,
-    clientIp: normalizeNullableString(groups['clientIp']),
-    clientHostname: null,
+    clientIp: addrIsIp ? clientAddr : null,
+    clientHostname: !addrIsIp ? clientAddr : null,
     destinationHostname: vhost,
     httpHost: vhost,
     httpMethod,
@@ -561,9 +632,9 @@ function parseClfCombinedLine(
     statusCode: parseStatusCode(groups['status']),
     responseBytes: parseNonNegativeInt(groups['bytes']),
     durationMs: null,
-    referrer: sanitizeReferrer(normalizeNullableString(groups['referrer'])),
-    userAgent: sanitizeUserAgent(normalizeNullableString(groups['userAgent'])),
-    extraMetadata: sanitizeExtraMetadata(extraRaw),
+    referrer: sanitizeReferrer(normalizeNullableString(groups['referrer']), privacyMasking),
+    userAgent: sanitizeUserAgent(normalizeNullableString(groups['userAgent']), privacyMasking),
+    extraMetadata: sanitizeExtraMetadata(extraRaw, privacyMasking),
     kinesisShardId: envelope.shardId,
     kinesisSequenceNumber: envelope.sequenceNumber,
     kinesisPartitionKey: envelope.partitionKey,
@@ -573,7 +644,7 @@ function parseClfCombinedLine(
 
 /**
  * Parses a Kinesis record envelope (which may contain one or multiple newline-
- * delimited log entries) into validated, privacy-sanitized CanonicalHttpEvents.
+ * delimited log entries) into validated CanonicalHttpEvents.
  */
 export function parseKinesisRecord(
   envelope: KinesisRecordEnvelope,
@@ -583,6 +654,8 @@ export function parseKinesisRecord(
   const ingestTimestampMs = envelope.ingestTimestampMs ?? Date.now();
   const lines = payload.split(/\r?\n/);
   const cloudFrontFields = options.cloudFrontFields ?? DEFAULT_CLOUDFRONT_TSV_FIELDS;
+  const privacyMasking: PrivacyMaskingMode = options.sanitizer?.privacyMasking ?? 'none';
+  const stripQuery = options.sanitizer?.stripQuery ?? privacyMasking === 'strict';
 
   const events: CanonicalHttpEvent[] = [];
   const errors: ParseErrorDetail[] = [];
@@ -595,7 +668,6 @@ export function parseKinesisRecord(
       continue;
     }
     const trimmed = rawLine.trim();
-    // Skip blank lines and comment headers (e.g., W3C/CloudFront #Fields lines)
     if (trimmed.length === 0 || trimmed.startsWith('#')) {
       continue;
     }
@@ -622,7 +694,8 @@ export function parseKinesisRecord(
           envelope,
           i,
           ingestTimestampMs,
-          options.sanitizer.stripQuery,
+          stripQuery,
+          privacyMasking,
         );
       } else if (activeFormat === 'cloudfront-tsv') {
         event = parseCloudFrontTsvLine(
@@ -630,7 +703,8 @@ export function parseKinesisRecord(
           envelope,
           i,
           ingestTimestampMs,
-          options.sanitizer.stripQuery,
+          stripQuery,
+          privacyMasking,
           cloudFrontFields,
         );
       } else {
@@ -639,7 +713,8 @@ export function parseKinesisRecord(
           envelope,
           i,
           ingestTimestampMs,
-          options.sanitizer.stripQuery,
+          stripQuery,
+          privacyMasking,
         );
       }
       events.push(event);

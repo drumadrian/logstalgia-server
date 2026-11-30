@@ -63,13 +63,21 @@ Key architectural invariants:
 
 ---
 
-## 3. Canonical Event Model & Schema Normalization
+## 3. Dedicated AWS Kinesis Stream & Canonical Event Model
 
+### Verified Dedicated Amazon Kinesis Data Stream
+- **Stream Name:** `logstalgia`
+- **Region:** `us-east-1`
+- **ARN:** `arn:aws:kinesis:us-east-1:101845606311:stream/logstalgia`
+- **Capacity Mode:** `PROVISIONED` (`1` open shard, `24`-hour retention, max record size `1024 KiB`)
+- **Isolation:** Completely isolated from `afterburner-cloudfront-rt-logs` and all unrelated course or research infrastructure. Local development and CI unit/integration suites run strictly against `src/kinesis/mock-stream.ts` (zero synthetic benchmark writes against AWS).
+
+### Canonical Event Normalization
 Because upstream producers writing to the `logstalgia` Kinesis stream may emit JSON objects, CloudFront Real-Time Log TSV rows, or NCSA Common/Combined Log Format lines (and may batch multiple newline-delimited log lines inside a single Kinesis record), `src/schema/parsers.ts` normalizes all inputs into a strongly typed `CanonicalHttpEvent`:
 
 - **Deterministic Event Identity (`eventId`):** Derived from a producer request ID if available (`x-edge-request-id`, `requestId`), or otherwise a SHA-256 digest of `(kinesisShardId, kinesisSequenceNumber, subRecordIndex)`. This guarantees deterministic deduplication across consumer restarts.
 - **Explicit Nullability:** Missing source attributes are stored strictly as `null`—never fabricated.
-- **Strict Quarantine of Raw Records:** `rawRecord` is retained solely for local/debug diagnostics and is stripped from all `PublicSafeEvent` payloads sent over SSE or HTTP APIs.
+- **Client & Destination Host Preservation:** Preserves `clientHostname`, `clientIp`, `httpHost`, and `destinationHostname`. When formatting for Logstalgia (`-x`), the source column prefers full unmasked `clientHostname` and falls back to full unmasked `clientIp` (IPv4/IPv6), while column 10 (`virtual_host`) exposes `httpHost ?? destinationHostname`.
 
 ---
 
@@ -111,14 +119,15 @@ To guarantee stability from 0 req/s (idle) through 10,000+ req/s (synthetic stre
 
 ---
 
-## 6. Privacy & Security Controls
+## 6. Traffic Visibility, Wire Safety & Infrastructure Security Controls
 
-| Threat / Exposure Vector | Mitigation |
+Because `logstalgia-server` is a **university teaching project and live classroom demonstration**, the default configuration is **`PRIVACY_MASKING=none`** (full unmasked client hostnames/IPs, destination/virtual hosts, paths, query strings, referrers, user agents, and HTTP metadata passthrough, with Logstalgia `-x` preventing upstream hostname masking). Optional strict masking (`PRIVACY_MASKING=strict`, `IP_PRIVACY_MODE=subnet|hmac-pseudonym`, `SANITIZE_STRIP_QUERY=true`) remains available via explicit opt-in configuration.
+
+| Control Area | Enforcement |
 | --- | --- |
-| Secret leakage in URL query strings (API keys, OAuth codes, session tokens) | `SANITIZE_STRIP_QUERY=true` (default) drops query strings completely; `false` strips all values and retains only sanitized parameter keys. |
-| Sensitive headers (`Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`) | Stripped at ingestion in `sanitizeExtraMetadata()`; never emitted to Logstalgia or SSE clients. |
-| Client PII exposure on public stream | `IP_PRIVACY_MODE` defaults to `subnet` (IPv4 `/24`, IPv6 `/48`); supports `hmac-pseudonym` (keyed HMAC-SHA256 `anon-<12hex>`) for unlinkable client grouping or `full` for private testing. |
-| Delimiter / control-character injection into Logstalgia | `sanitizer.ts` strips `\r`, `\n`, control chars (`0x00–0x1F`, `0x7F`), replaces `|` with `_`, and normalizes non-ASCII bytes before formatting. |
-| AWS credential compromise | EC2 IAM Instance Profile with IMDSv2 enforced (`HttpTokens=required`, hop limit `1`), least-privilege read-only IAM policy scoped exclusively to the target stream ARN. Zero static AWS keys on disk or in browser bundles. |
+| Full classroom traffic visibility (default) | `PRIVACY_MASKING=none`, `IP_PRIVACY_MODE=full`, `SANITIZE_STRIP_QUERY=false`; Logstalgia displays unmasked `clientHostname` (falling back to unmasked IPv4/IPv6), full path+query, and `virtual_host` (`httpHost ?? destinationHostname`). |
+| Optional privacy redaction (opt-in) | Setting `PRIVACY_MASKING=strict` enables `/24` IPv4 & `/48` IPv6 subnet masking (or `hmac-pseudonym`), strips query values / query strings, and drops sensitive headers (`Authorization`, `Cookie`, tokens, JWTs). |
+| Delimiter / control-character wire safety | Always active regardless of `PRIVACY_MASKING`: `sanitizer.ts` strips `\r`, `\n`, control chars (`0x00–0x1F`, `0x7F`), replaces `|` with `_`, and normalizes non-ASCII bytes so Logstalgia's 11-column pipe parser cannot be broken. |
+| AWS credential & repo hygiene | EC2 IAM Instance Profile with IMDSv2 enforced (`HttpTokens=required`, hop limit `1`), least-privilege read-only IAM policy scoped strictly to `arn:aws:kinesis:us-east-1:101845606311:stream/logstalgia`. Zero AWS keys, `.env` secrets, or SSH keys in git or browser bundles. |
 | Internal API exposure | Node.js telemetry/health server binds strictly to `127.0.0.1:3080`; only Nginx ports `80`/`443` and admin-CIDR SSH `22` are exposed on the EC2 Security Group. |
 | Unprivileged OS execution | Dedicated `logstalgia` system user (no login shell, no sudo) with systemd hardening (`NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectSystem=strict`). |
