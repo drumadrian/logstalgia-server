@@ -104,7 +104,22 @@ cd /opt/logstalgia-server
 sudo -u logstalgia ./scripts/experiment-linux-capture.sh --mode ppm-re  --lp-threads 2 --ff-threads 2
 sudo -u logstalgia ./scripts/experiment-linux-capture.sh --mode x11grab --lp-threads 2 --ff-threads 2
 ```
-Set `CAPTURE_MODE=ppm-direct` (if Experiment A holds ~1.00x real-time smoothly) or `CAPTURE_MODE=xvfb-x11grab` (if software `llvmpipe` benefits from X11 decoupling) in `/etc/logstalgia-server/env`, then start `logstalgia-ingest.service`.
+
+#### Empirical `c7i.xlarge` Results (`Intel Xeon Platinum 8488C`, AVX-512, Ubuntu 24.04 LTS, 30s active @ 100 req/s + 30s idle)
+
+| Metric | Experiment A (`ppm-re`, `--output-ppm-stream -`) | Experiment B (`xvfb-x11grab`, `Xvfb :98`) |
+| --- | :---: | :---: |
+| **Active Pacing Ratio (30s @ 100 req/s)** | `0.5333×` (`16.0 s` encoded / `30.0 s` wall) | **`0.9667×`** (`29.0 s` / `30.0 s`) |
+| **Idle Pacing Ratio (30s @ 0 req/s)** | `0.7996×` (`24.0 s` / `30.016 s`) | **`0.9995×`** (`30.0 s` / `30.016 s`) |
+| **Max Idle Inter-Segment Gap** | `5.0 s` (violates `< 5s` HLS SLA) | **`1.0 s`** (exact 1s closed GOPs) |
+| **Logstalgia Mean CPU (Active / Idle)** | `129.3%` / `172.7%` | **`115.8%` / `143.9%`** |
+| **FFmpeg Mean CPU (Active / Idle)** | `34.7%` / `28.7%` | `41.1%` / `43.3%` |
+| **Xvfb Mean CPU (Active / Idle)** | `1.9%` / `1.5%` | `3.3%` / `3.3%` |
+| **Logstalgia Mean RSS (Active)** | `198.2 MB` | **`186.3 MB`** |
+
+**Conclusion:** Unlike macOS Apple Silicon (where Metal hardware OpenGL allowed `ppm-re` to hold `0.9998×`), headless Linux Mesa `llvmpipe` software rendering is bottlenecked by `glReadPixels()` + `src/core/ppm.cpp:134–138` byte-by-byte vertical flipping and `82.9 MB/s` pipe IPC. Decoupling capture via **`CAPTURE_MODE=xvfb-x11grab`** eliminates that stall and holds exact real-time 30 fps (`0.9995×` idle, `1.0 s` max gap) at lower total CPU and RAM; `deploy/systemd/logstalgia-ingest.service` therefore defaults to `CAPTURE_MODE=xvfb-x11grab`.
+
+> **Upstream Cold-Start Note (`src/settings.cpp:699`):** Upstream Logstalgia v1.1.5 calls blocking `std::cin.peek()` before `display.init()` and `StreamLog`'s `O_NONBLOCK` setup. `LogstalgiaBridge` writes a single blank newline (`"\n"`) on spawn so cold boots against an idle AWS Kinesis stream begin emitting live HLS segments within ~2 seconds without injecting synthetic requests.
 
 ### Step 6 — Issue Let's Encrypt Certificate & Activate Stage 2 HTTPS Nginx
 Only AFTER `dig +short logstalgia.adriandrummond.com` matches the EC2 Elastic IP:

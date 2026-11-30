@@ -135,6 +135,14 @@ systemctl restart logstalgia-xvfb.service
 sleep 1
 systemctl restart logstalgia-ingest.service
 
+# Ensure automatic Certbot renewals always reload Nginx
+install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+cat >/etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh <<'EOF'
+#!/bin/sh
+systemctl reload nginx
+EOF
+chmod +x /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+
 echo "==> [7/8] Configuring Nginx (Stage 2 HTTPS if certs exist, else Stage 1 HTTP bootstrap)"
 NGINX_SITE="/etc/nginx/sites-available/${DOMAIN}"
 CERT_FULLCHAIN="/etc/letsencrypt/live/${DOMAIN}/fullchain.pem"

@@ -32,7 +32,9 @@ Environment=IP_PRIVACY_MODE=full
 Environment=SANITIZE_STRIP_QUERY=false
 Environment=DISPLAY=:99
 Environment=LIBGL_ALWAYS_SOFTWARE=1
-Environment=CAPTURE_MODE=ppm-direct
+# Empirically selected on c7i.xlarge: xvfb-x11grab achieved 0.967x active / 1.000x idle
+# real-time pacing (1.0s max gap) vs ppm-re 0.533x active / 0.800x idle (5.0s max gap).
+Environment=CAPTURE_MODE=xvfb-x11grab
 Environment=LP_NUM_THREADS=2
 Environment=FFMPEG_THREADS=2
 Environment=LOGSTALGIA_BIN=/opt/logstalgia-server/native/build/baseline/bin/logstalgia
