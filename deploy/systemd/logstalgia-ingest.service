@@ -3,15 +3,14 @@ Description=Logstalgia Server — Real-Time AWS Kinesis Ingestion, Renderer Brid
 After=network-online.target logstalgia-xvfb.service
 Wants=network-online.target
 Requires=logstalgia-xvfb.service
+# Share the private /tmp/.X11-unix/X99 namespace with logstalgia-xvfb.service
+JoinsNamespaceOf=logstalgia-xvfb.service
 
 [Service]
 Type=simple
 User=logstalgia
 Group=logstalgia
 WorkingDirectory=/opt/logstalgia-server
-
-# Share the private /tmp/.X11-unix/X99 namespace with logstalgia-xvfb.service
-JoinsNamespaceOf=logstalgia-xvfb.service
 
 # Production defaults (override cleanly in /etc/logstalgia-server/env for Phase 6 benchmarks)
 Environment=NODE_ENV=production

@@ -147,7 +147,12 @@ describe('LogstalgiaBridge', () => {
 
       await bridge.start();
 
-      // First line triggers stdin.write -> returns false (backpressured)
+      // Cold-start wake newline unblocks Logstalgia settings.cpp:699 cin.peek()
+      assert.equal(fakeLs.writtenChunks[0], '\n');
+      assert.equal(bridge.getTelemetry().forwardedCount, 0);
+      fakeLs.releaseDrain();
+
+      // First real line triggers stdin.write -> returns false (backpressured)
       assert.equal(bridge.enqueue('1764500000|student-01.erau.edu|/|200|100'), true);
       assert.equal(bridge.getTelemetry().backpressured, true);
       assert.equal(bridge.getTelemetry().forwardedCount, 1);

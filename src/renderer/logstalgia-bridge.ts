@@ -530,6 +530,23 @@ export class LogstalgiaBridge {
       `Started renderer pipeline: logstalgia pid=${ls.pid ?? 'n/a'}, ffmpeg pid=${ff.pid ?? 'n/a'}`,
     );
 
+    // Unblock upstream Logstalgia v1.1.5 `src/settings.cpp:699`
+    // (`while(std::cin.peek() == EOF && !std::cin.fail()) SDL_Delay(100);`),
+    // which blocks on stdin before `display.init()` and `StreamLog`'s
+    // `O_NONBLOCK` setup when a live Kinesis stream starts completely idle.
+    // A single blank newline passes `cin.peek()` immediately and is ignored
+    // by `Logstalgia::readLog()` without emitting any synthetic request.
+    if (ls.stdin !== null && ls.stdin.writable && !ls.stdin.destroyed) {
+      const wakeOk = ls.stdin.write('\n');
+      if (!wakeOk) {
+        this.waitingForDrain = true;
+        ls.stdin.once('drain', () => {
+          this.waitingForDrain = false;
+          this.flushQueue();
+        });
+      }
+    }
+
     this.flushQueue();
   }
 
