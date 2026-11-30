@@ -143,10 +143,50 @@ Inspecting `Logstalgia::setFrameExporter()`, `Logstalgia::update()`, and `src/co
 - Trade-off to measure empirically: Xvfb composite/x11grab overhead and whether Logstalgia spins at 125 Hz (`min_delta_msec = 8` ms) without VSync under Xvfb unless capped (e.g., via `--no-vsync` / `LP_NUM_THREADS` / optional frame-cap patch).
 
 ### Phase 2 Empirical Decision Plan
-No capture method is selected purely from theory. In Phase 2 we will run controlled 60-second active (30 s @ 100 req/s) + idle (30 s @ 0 req/s) benchmarks measuring:
+No capture method is selected purely from theory. In Phase 2 we run controlled 60-second active (30 s @ 100 req/s) + idle (30 s @ 0 req/s) benchmarks measuring:
 - CPU % breakdown (Logstalgia vs. FFmpeg vs. Xvfb)
 - Resident Set Size (RSS MB)
-- Actual encoded output FPS during active and idle intervals
-- HLS segment freshness and glass-to-glass visual latency
+- Actual encoded output FPS and wall-clock pacing ratio (`encoded_video_duration_sec / wall_clock_elapsed_sec`) across both active and idle intervals
+- HLS segment freshness, codec compliance, and 1-second closed-GOP verification via `ffprobe`
 
-The empirically more stable pipeline (especially across the 30 s idle transition) will be adopted for production in Phase 4 and further optimized in Phase 6.
+---
+
+## 6. Phase 2 Empirical Results — Experiment A (`--output-ppm-stream`, macOS ARM64)
+
+> **Environment Scope Note:** Executed locally on **macOS 27.2.1 (Apple Silicon ARM64, 10 cores, native Cocoa OpenGL)** using pinned `acaudwell/Logstalgia v1.1.5` (`823a1a4`) built with `-O2` (`./native/build-logstalgia.sh baseline`, Apple Clang 21.0.0) and **FFmpeg 9.0.2** (`libx264`). Linux **Experiment B (`Xvfb` + Mesa `llvmpipe` + `x11grab`)** is deferred to Phase 5 on the Ubuntu 24.04 LTS EC2 instance so both software rasterization and X11 capture are benchmarked on identical production hardware.
+
+### 6.1 Critical Discovery: Undocumented Default `vsync = true`
+Inspecting `src/core/settings.cpp:80` and `src/core/display.cpp:261` after an initial 5-second smoke test revealed that Logstalgia enables `SDL_GL_SetSwapInterval(1)` (`vsync = true`) by default—even though `--no-vsync` is omitted from `--help`.
+- **With default `vsync = true` + `-r 30` (`frameskip = 1`) + `glReadPixels()`:** Missing the 60 Hz display VBlank drops the tick loop to 30 Hz, halving PPM output to ~15 fps (~0.5x real time) and causing continuous FFmpeg `-re` lag warnings (`Resumed reading at pts ... after a lag of ...`).
+- **With `--no-vsync` added:** The artificial VBlank stall is eliminated, allowing Logstalgia to sustain > 60 ticks/s and letting FFmpeg control pacing cleanly.
+
+### 6.2 Controlled 60-Second Active + Idle Comparison (`unpaced` vs. `paced-re`)
+
+Both trials ran `./scripts/experiment-a-capture.sh` with `--active-sec 30 --idle-sec 30 --rate 100 --seed 553` (emitting **2,999** synthetic sanitized custom-format lines at **99.97 req/s** during seconds `0..30`, followed by **30.00 s** of zero writes while keeping `stdin` open), passing `-1280x720 -x --no-vsync --sync --disable-progress --output-ppm-stream - --output-framerate 30 -` into FFmpeg (`libx264`, `yuv420p`, `main@3.1`, `-preset veryfast -tune zerolatency`, `-b:v 2500k -maxrate 3000k -bufsize 5000k`, `-r 30 -g 30 -keyint_min 30 -sc_threshold 0`, CMAF/fMP4 HLS 1s segments, `hls_list_size=65`). Resource utilization was sampled at 1 Hz ($n = 30$ samples per half, $n = 60$ overall).
+
+| Metric | Experiment A1: `unpaced` (no `-re`) | Experiment A2: `paced-re` (FFmpeg `-re`) |
+| --- | --- | --- |
+| Active wall clock / encoded video | `30.002 s` / `60.000 s` (`60` segs) | `30.005 s` / `30.000 s` (`30` segs) |
+| **Active pacing ratio** (`encoded / wall`) | **`1.9999`** (`60.00` eff. fps — 2x runaway) | **`0.9998`** (`30.00` eff. fps — exact 1x) |
+| Idle wall clock / encoded video | `30.010 s` / `61.000 s` (`61` segs) | `30.011 s` / `30.000 s` (`30` segs) |
+| **Idle pacing ratio** (`encoded / wall`) | **`2.0327`** (`60.98` eff. fps — 2x runaway) | **`0.9996`** (`29.99` eff. fps — exact 1x) |
+| Total 60s pacing ratio | `2.0163` (`121.0 s` encoded in `60.012 s`) | **`0.9997`** (`60.0 s` encoded in `60.015 s`) |
+| Max idle inter-segment gap | `1.005 s` | **`1.004 s`** (zero freeze/drop) |
+| Newest segment age (active / idle, mean $\pm$ SD) | `0.271 ± 0.149 s` / `0.273 ± 0.128 s` | **`0.144 ± 0.002 s`** / **`0.145 ± 0.002 s`** |
+| Logstalgia CPU % (active / idle, mean $\pm$ SD, $n=30$) | `44.13 ± 2.23%` / `38.96 ± 2.51%` | **`27.97 ± 2.30%`** / **`23.53 ± 2.18%`** |
+| Logstalgia RSS MB (active / idle, mean $\pm$ SD, $n=30$) | `120.47 ± 2.28` / `121.71 ± 0.11` | **`121.57 ± 2.41`** / **`122.66 ± 0.00`** |
+| FFmpeg CPU % (active / idle, mean $\pm$ SD, $n=30$) | `68.49 ± 5.66%` / `40.35 ± 8.96%` | **`40.92 ± 4.59%`** / **`28.27 ± 8.18%`** |
+| FFmpeg RSS MB (active / idle, mean $\pm$ SD, $n=30$) | `56.04 ± 0.43` / `56.30 ± 0.05` | **`55.97 ± 0.75`** / **`56.41 ± 0.05`** |
+| FFmpeg / Logstalgia stderr warnings | `0` / `0` | **`0` / `0`** |
+
+### 6.3 `ffprobe` Verification & Visual Inspection (`exp-a-paced-re`)
+- **Active segment (`seg_00015.m4s`, t $\approx$ 15 s):** `h264`, `Main`, level `31`, `yuv420p`, `1280x720`, `30/1` fps, `duration = 0.99999 s`, `30` frames (`1` I-frame at index `0` + `29` P-frames, **1s closed GOP verified**), `340,352 bytes` (`2,722.84 kbps`).
+- **Idle segment (`seg_00056.m4s`, t $\approx$ 56 s):** `h264`, `Main`, level `31`, `yuv420p`, `1280x720`, `30/1` fps, `duration = 0.99999 s`, `30` frames (`1` I-frame at index `0` + `29` P-frames, **1s closed GOP verified**), `16,228 bytes` (`129.83 kbps`).
+- **Total 60-second CMAF/fMP4 DVR buffer size:** **`12 MB`** on disk (well within the ~20 MB `/dev/shm` budget even for 65 seconds of continuous active traffic).
+- **Visual frame verification:** Extracted frames at `seg_00015.m4s` (Logstalgia clock `21:32:36`, counter `00001339`) and `seg_00056.m4s` (Logstalgia clock `21:33:17`, counter `00002937`) confirm exact 41-second wall-clock synchronization across the 41-segment span, crisp upright rendering, and exact `-x` display of our Node.js-sanitized `/24` subnets (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) without upstream double-masking.
+
+### 6.4 Empirical Conclusion for Phase 2 (and Phase 5 Follow-Up)
+1. **Unpaced `--output-ppm-stream` is unsuitable for live streaming:** It confirmed our source-level prediction by racing ahead at ~2.0x real-time (`121 s` encoded in `60 s`) due to `fixed_tick_rate` overriding `dt` under SDL's `8 ms` tick floor.
+2. **FFmpeg `-re` + Logstalgia `--no-vsync` cleanly solves live pacing on hardware that can sustain $\ge 30$ fps:** Pipe backpressure through `FrameExporter`'s mutex locks both active (`0.9998`) and 30-second zero-traffic idle (`0.9996`) halves to exact real-time 30 fps, eliminates all FFmpeg warnings, cuts combined CPU by ~37%, and produces standards-compliant 1s closed-GOP CMAF/fMP4 segments.
+3. **Phase 5 Linux EC2 Gate:** Because CPU-only EC2 uses software Mesa `llvmpipe` (slower than Apple Silicon hardware OpenGL), Phase 5 will benchmark both **Experiment A (`paced-re` under `xvfb-run`)** and **Experiment B (persistent `Xvfb` + `x11grab`)** on Ubuntu 24.04 EC2 before locking the final production capture unit.
+

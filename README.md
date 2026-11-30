@@ -73,6 +73,16 @@ npm run check
 
 `npm run check` runs ESLint (`npm run lint`), TypeScript strict typechecking (`npm run typecheck`), Node's native test runner (`npm test`), and the production TypeScript build (`npm run build`).
 
+### Native Logstalgia Build & Local Capture Proof of Concept (Phase 2)
+
+```bash
+# Build pinned upstream acaudwell/Logstalgia v1.1.5 into gitignored native/build/baseline/
+./native/build-logstalgia.sh baseline
+
+# Run reproducible 60s (30s active @ 100 req/s + 30s idle @ 0 req/s) CMAF/fMP4 HLS capture test
+./scripts/experiment-a-capture.sh --mode paced-re --active-sec 30 --idle-sec 30 --rate 100
+```
+
 ---
 
 ## Project Roadmap & Status
@@ -80,7 +90,7 @@ npm run check
 | Phase | Scope | Status |
 | --- | --- | --- |
 | **Phase 1** | Repository skeleton, upstream Logstalgia source research, architecture docs, typed config, canonical schema, pluggable parsers, PII sanitizer, unit tests | **Complete** |
-| **Phase 2** | Native Logstalgia build + 60s active/idle headless capture benchmark (`--output-ppm-stream` vs `Xvfb` + `x11grab`) | Planned |
+| **Phase 2** | Native Logstalgia reproducible builder (`v1.1.5`), synthetic traffic generator, 60s active/idle Experiment A (`--output-ppm-stream` + `-re` pacing) & `ffprobe` CMAF/HLS verification | **Complete** (Linux `Xvfb` Exp. B deferred to Phase 5 EC2) |
 | **Phase 3** | Kinesis shard manager, atomic checkpoint store, consumer + mock stream, 60s rolling-window algorithms (`TimeBucketRing`, `MinHeap`, `NaiveArray`) | Planned |
 | **Phase 4** | Managed Logstalgia/FFmpeg CMAF-HLS pipeline, `/healthz`, `/metrics`, SSE telemetry, responsive dark-theme SPA with 60s DVR replay | Planned |
 | **Phase 5** | Approval-gated AWS EC2 deployment, least-privilege IAM (IMDSv2), systemd hardening, Nginx, Route 53, Certbot HTTPS | Planned |

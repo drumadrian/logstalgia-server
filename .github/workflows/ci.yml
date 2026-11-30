@@ -37,3 +37,6 @@ jobs:
 
       - name: Build production TypeScript
         run: npm run build
+
+      - name: Verify shell script syntax
+        run: bash -n native/build-logstalgia.sh scripts/experiment-a-capture.sh

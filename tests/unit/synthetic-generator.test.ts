@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
+import { describe, it } from 'node:test';
+import {
+  buildSyntheticEvent,
+  createSeededRng,
+  formatSyntheticOutput,
+  parseCliArgs,
+  runSyntheticGenerator,
+} from '../../scripts/synthetic-generator.js';
+import { UPSTREAM_LOGSTALGIA_CUSTOM_REGEX } from '../../src/schema/sanitizer.js';
+
+describe('synthetic-generator', () => {
+  it('generates deterministic Logstalgia custom lines matching upstream CustomAccessLog regex', () => {
+    const rngA = createSeededRng(553);
+    const rngB = createSeededRng(553);
+
+    const evA = buildSyntheticEvent(1, 1_764_500_000_000, rngA, 'logstalgia.adriandrummond.com');
+    const evB = buildSyntheticEvent(1, 1_764_500_000_000, rngB, 'logstalgia.adriandrummond.com');
+    assert.deepEqual(evA, evB);
+
+    const line = formatSyntheticOutput(evA, {
+      format: 'logstalgia',
+      ipPrivacyMode: 'subnet',
+      ipHmacSecret: null,
+    });
+
+    assert.match(line, UPSTREAM_LOGSTALGIA_CUSTOM_REGEX);
+    const cols = line.split('|');
+    assert.equal(cols.length, 11);
+    assert.equal(cols[0], '1764500000');
+    assert.match(cols[1] ?? '', /\.0\/24$/);
+  });
+
+  it('emits valid JSON events in json mode', () => {
+    const rng = createSeededRng(42);
+    const ev = buildSyntheticEvent(7, 1_764_500_001_000, rng, 'logstalgia.adriandrummond.com');
+    const jsonLine = formatSyntheticOutput(ev, {
+      format: 'json',
+      ipPrivacyMode: 'subnet',
+      ipHmacSecret: null,
+    });
+    const parsed = JSON.parse(jsonLine) as Record<string, unknown>;
+    assert.equal(parsed['requestId'], 'syn:000000000007');
+    assert.equal(parsed['timestamp'], 1_764_500_001_000);
+    assert.equal(parsed['httpHost'], 'logstalgia.adriandrummond.com');
+  });
+
+  it('parses CLI flags accurately and rejects invalid rates', () => {
+    const parsed = parseCliArgs([
+      '--rate',
+      '250',
+      '--active-sec',
+      '10',
+      '--idle-sec',
+      '5',
+      '--format',
+      'json',
+      '--ip-privacy',
+      'full',
+      '--seed',
+      '99',
+    ]);
+    assert.equal(parsed.ratePerSec, 250);
+    assert.equal(parsed.activeSeconds, 10);
+    assert.equal(parsed.idleSeconds, 5);
+    assert.equal(parsed.format, 'json');
+    assert.equal(parsed.ipPrivacyMode, 'full');
+    assert.equal(parsed.seed, 99);
+
+    assert.throws(() => parseCliArgs(['--rate', '-5']));
+    assert.throws(() => parseCliArgs(['--format', 'csv']));
+  });
+
+  it('runs a short active + idle workload without writing during idle', async () => {
+    const sink = new PassThrough();
+    let captured = '';
+    sink.on('data', (chunk: Buffer) => {
+      captured += chunk.toString('utf8');
+    });
+
+    const summary = await runSyntheticGenerator(
+      {
+        ratePerSec: 100,
+        activeSeconds: 0.25,
+        idleSeconds: 0.2,
+        format: 'logstalgia',
+        ipPrivacyMode: 'subnet',
+        ipHmacSecret: null,
+        seed: 553,
+        hostname: 'logstalgia.adriandrummond.com',
+      },
+      sink,
+    );
+
+    sink.end();
+    const lines = captured.trim().split('\n').filter(Boolean);
+    assert.equal(lines.length, summary.eventsEmitted);
+    assert.ok(summary.eventsEmitted >= 15 && summary.eventsEmitted <= 35);
+    assert.ok(summary.idleElapsedSec >= 0.18);
+    for (const line of lines) {
+      assert.match(line, UPSTREAM_LOGSTALGIA_CUSTOM_REGEX);
+    }
+  });
+});
