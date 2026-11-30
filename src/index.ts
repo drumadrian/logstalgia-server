@@ -10,3 +10,7 @@ export * from './window/event-window.js';
 export * from './window/time-bucket-window.js';
 export * from './window/min-heap-window.js';
 export * from './window/naive-array-window.js';
+export * from './renderer/logstalgia-bridge.js';
+export * from './renderer/health.js';
+export * from './server/http-server.js';
+export * from './server/index.js';

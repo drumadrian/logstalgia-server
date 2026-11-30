@@ -39,4 +39,4 @@ jobs:
         run: npm run build
 
       - name: Verify shell script syntax
-        run: bash -n native/build-logstalgia.sh scripts/experiment-a-capture.sh
+        run: bash -n native/build-logstalgia.sh scripts/experiment-a-capture.sh scripts/run-pipeline-local.sh

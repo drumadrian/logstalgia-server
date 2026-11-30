@@ -13,11 +13,14 @@
   },
   "scripts": {
     "clean": "rm -rf dist dist-test",
-    "build": "tsc -p tsconfig.json",
+    "build:server": "tsc -p tsconfig.json",
+    "build:web": "tsc -p tsconfig.web.json && node scripts/copy-web-assets.mjs",
+    "build": "npm run build:server && npm run build:web",
     "build:tests": "tsc -p tsconfig.test.json",
-    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "lint": "eslint src scripts tests",
     "test": "npm run build:tests && node --test \"dist-test/tests/**/*.test.js\"",
+    "start": "node dist/server/index.js",
     "generate": "npm run build:tests && node dist-test/scripts/synthetic-generator.js",
     "check": "npm run lint && npm run typecheck && npm test && npm run build"
   },
@@ -29,6 +32,7 @@
     "typescript-eslint": "^8.46.0"
   },
   "dependencies": {
-    "@aws-sdk/client-kinesis": "^3.1180.0"
+    "@aws-sdk/client-kinesis": "^3.1180.0",
+    "hls.js": "^1.7.4"
   }
 }

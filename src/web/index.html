@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="only dark" />
+    <meta name="theme-color" content="#07090d" />
+    <title>Logstalgia Live — Real-Time AWS Kinesis Traffic Visualization</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/vendor/hls.min.js" defer></script>
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#video-stage">Skip to live stream</a>
+
+    <header class="top-bar">
+      <div class="brand-cluster">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1 class="brand-title" id="brand-hostname">logstalgia.adriandrummond.com</h1>
+        <span id="status-pill" class="status-pill status-starting" role="status">STARTING</span>
+      </div>
+
+      <nav class="control-bar" aria-label="Stream playback controls">
+        <button
+          id="btn-replay-60"
+          type="button"
+          class="ctrl-btn"
+          aria-pressed="false"
+        >
+          <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+          </svg>
+          <span>Replay 60s</span>
+        </button>
+
+        <button
+          id="btn-return-live"
+          type="button"
+          class="ctrl-btn ctrl-btn-live"
+          aria-pressed="true"
+        >
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>Return to Live</span>
+        </button>
+
+        <button
+          id="btn-toggle-hud"
+          type="button"
+          class="ctrl-btn"
+          aria-expanded="true"
+          aria-controls="telemetry-hud"
+        >
+          <span>HUD</span>
+        </button>
+
+        <button
+          id="btn-fullscreen"
+          type="button"
+          class="ctrl-btn"
+        >
+          <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+            <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+            <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+            <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+          </svg>
+          <span>Full Screen</span>
+        </button>
+      </nav>
+    </header>
+
+    <main id="video-stage" class="stage-main" tabindex="-1">
+      <div id="player-shell" class="player-shell">
+        <video
+          id="live-video"
+          class="live-video"
+          playsinline
+          webkit-playsinline
+          muted
+          autoplay
+          preload="auto"
+          aria-label="Live Logstalgia HTTP request visualization stream"
+        ></video>
+
+        <div id="stage-banner" class="stage-banner" hidden>
+          <span id="stage-banner-text">Connecting to live HLS stream…</span>
+        </div>
+
+        <div id="replay-ribbon" class="replay-ribbon" hidden>
+          <span id="replay-ribbon-text">Replaying 60s DVR window</span>
+        </div>
+      </div>
+
+      <aside id="telemetry-hud" class="telemetry-hud" aria-label="Live stream telemetry">
+        <div class="hud-grid">
+          <div class="metric-card">
+            <span class="metric-label">Throughput</span>
+            <span class="metric-value">
+              <strong id="metric-eps">0.0</strong>
+              <span class="metric-unit">req/s</span>
+            </span>
+            <span class="metric-sub" id="metric-rolling-total">0 events (60s window)</span>
+          </div>
+
+          <div class="metric-card">
+            <span class="metric-label">Kinesis Lag</span>
+            <span class="metric-value">
+              <strong id="metric-lag">—</strong>
+              <span class="metric-unit">ms</span>
+            </span>
+            <span class="metric-sub" id="metric-shards">0 active shards</span>
+          </div>
+
+          <div class="metric-card">
+            <span class="metric-label">Last Event (UTC)</span>
+            <span class="metric-value metric-value-compact">
+              <strong id="metric-last-event">Idle — waiting for traffic</strong>
+            </span>
+            <span class="metric-sub" id="metric-status-codes">2xx: 0 · 3xx: 0 · 4xx: 0 · 5xx: 0</span>
+          </div>
+
+          <div class="metric-card">
+            <span class="metric-label">Stream &amp; DVR</span>
+            <span class="metric-value">
+              <strong id="metric-latency">—</strong>
+              <span class="metric-unit">s latency</span>
+            </span>
+            <span class="metric-sub" id="metric-dvr">0s DVR · connecting</span>
+          </div>
+        </div>
+
+        <details class="recent-panel">
+          <summary class="recent-summary">
+            <span>Recent Unmasked Requests &amp; Pipeline Diagnostics</span>
+            <span class="recent-meta" id="metric-renderer">Renderer: initializing</span>
+          </summary>
+          <div class="recent-body">
+            <ul id="recent-list" class="recent-list" role="list">
+              <li class="recent-empty">Waiting for live HTTP events…</li>
+            </ul>
+          </div>
+        </details>
+      </aside>
+    </main>
+
+    <div id="sr-status" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+    <footer class="site-footer">
+      <span>
+        MA 553 High-Performance Scientific Computing · Embry-Riddle Aeronautical University
+      </span>
+      <a
+        href="https://github.com/drumadrian/logstalgia-server"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        github.com/drumadrian/logstalgia-server
+      </a>
+    </footer>
+  </body>
+</html>
